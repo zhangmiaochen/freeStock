@@ -546,6 +546,10 @@ export const api = {
     CneUpdateService.SetAutoUpdate(true === enabled) as Promise<AutoUpdateStatus | null>,
   /** 把两个任务改成「错过时间后也能补跑」。只改设置，不动时间与命令。 */
   fixScheduleSettings: () => CneUpdateService.FixScheduleSettings() as Promise<AutoUpdateStatus | null>,
+  /** 检查包装脚本调用的 cne 是否存在（任务 9009 的根因） */
+  inspectAutoUpdateWrapper: () => CneUpdateService.InspectAutoUpdateWrapper(),
+  /** 把包装脚本里的 cne 换成能用的绝对路径（改前留 .bak 备份） */
+  repairAutoUpdateWrapper: () => CneUpdateService.RepairAutoUpdateWrapper(),
   previewSchedule: (dailyAt: string, staleAt: string) =>
     CneUpdateService.PreviewSchedule(dailyAt, staleAt) as Promise<SchedulePlan | null>,
   /**

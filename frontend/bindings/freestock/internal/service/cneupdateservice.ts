@@ -132,12 +132,21 @@ export function GetUpdatePrefs(): $CancellablePromise<$models.UpdatePrefsInfo> {
 }
 
 /**
+ * InspectAutoUpdateWrapper 报告包装脚本当前调用的是哪个 cne、是否可用。
+ */
+export function InspectAutoUpdateWrapper(): $CancellablePromise<cne$0.WrapperInfo> {
+    return $Call.ByID(1872974452).then(($result: any) => {
+        return $$createType8($result);
+    });
+}
+
+/**
  * LatestRunResult 返回最近一次运行的详细结果：每个数据集写了多少行、
  * 是失败还是"上游暂无数据"。
  */
 export function LatestRunResult(): $CancellablePromise<cne$0.RunDetail | null> {
     return $Call.ByID(2761471014).then(($result: any) => {
-        return $$createType9($result);
+        return $$createType10($result);
     });
 }
 
@@ -165,7 +174,7 @@ export function LatestRunResult(): $CancellablePromise<cne$0.RunDetail | null> {
  */
 export function ManualBackfill(dataset: string, start: string, end: string): $CancellablePromise<$models.JobInfo | null> {
     return $Call.ByID(2316202773, dataset, start, end).then(($result: any) => {
-        return $$createType11($result);
+        return $$createType12($result);
     });
 }
 
@@ -181,7 +190,7 @@ export function ManualBackfill(dataset: string, start: string, end: string): $Ca
  */
 export function ManualUpdate(kind: string, tradeDate: string): $CancellablePromise<$models.JobInfo | null> {
     return $Call.ByID(4236573058, kind, tradeDate).then(($result: any) => {
-        return $$createType11($result);
+        return $$createType12($result);
     });
 }
 
@@ -207,7 +216,18 @@ export function PreviewSchedule(dailyAt: string, staleAt: string): $CancellableP
  */
 export function RecentRuns(limit: number): $CancellablePromise<cne$0.RunSummary[]> {
     return $Call.ByID(393987276, limit).then(($result: any) => {
-        return $$createType13($result);
+        return $$createType14($result);
+    });
+}
+
+/**
+ * RepairAutoUpdateWrapper 把包装脚本里的 cne 命令改成能用的绝对路径。
+ * 
+ * 只改 `set "CNE=…"` 那一行，并留 .bak 备份；其余内容不动。
+ */
+export function RepairAutoUpdateWrapper(): $CancellablePromise<cne$0.WrapperInfo> {
+    return $Call.ByID(1843499205).then(($result: any) => {
+        return $$createType8($result);
     });
 }
 
@@ -227,7 +247,7 @@ export function RecentRuns(limit: number): $CancellablePromise<cne$0.RunSummary[
  */
 export function ScheduleState(): $CancellablePromise<cne$0.ScheduleState | null> {
     return $Call.ByID(4153802545).then(($result: any) => {
-        return $$createType15($result);
+        return $$createType16($result);
     });
 }
 
@@ -281,7 +301,7 @@ export function SetUpdatePrefs(prefs: config$0.UpdatePrefs): $CancellablePromise
  */
 export function StartCatchUp(): $CancellablePromise<$models.CatchUpInfo | null> {
     return $Call.ByID(1149046919).then(($result: any) => {
-        return $$createType17($result);
+        return $$createType18($result);
     });
 }
 
@@ -290,7 +310,7 @@ export function StartCatchUp(): $CancellablePromise<$models.CatchUpInfo | null> 
  */
 export function UpdateStatus(): $CancellablePromise<cne$0.Status | null> {
     return $Call.ByID(1563115678).then(($result: any) => {
-        return $$createType19($result);
+        return $$createType20($result);
     });
 }
 
@@ -303,15 +323,16 @@ const $$createType4 = cne$0.CatchUpState.createFrom;
 const $$createType5 = cne$0.FreshnessReport.createFrom;
 const $$createType6 = $Create.Nullable($$createType5);
 const $$createType7 = $models.UpdatePrefsInfo.createFrom;
-const $$createType8 = cne$0.RunDetail.createFrom;
-const $$createType9 = $Create.Nullable($$createType8);
-const $$createType10 = $models.JobInfo.createFrom;
-const $$createType11 = $Create.Nullable($$createType10);
-const $$createType12 = cne$0.RunSummary.createFrom;
-const $$createType13 = $Create.Array($$createType12);
-const $$createType14 = cne$0.ScheduleState.createFrom;
-const $$createType15 = $Create.Nullable($$createType14);
-const $$createType16 = $models.CatchUpInfo.createFrom;
-const $$createType17 = $Create.Nullable($$createType16);
-const $$createType18 = cne$0.Status.createFrom;
-const $$createType19 = $Create.Nullable($$createType18);
+const $$createType8 = cne$0.WrapperInfo.createFrom;
+const $$createType9 = cne$0.RunDetail.createFrom;
+const $$createType10 = $Create.Nullable($$createType9);
+const $$createType11 = $models.JobInfo.createFrom;
+const $$createType12 = $Create.Nullable($$createType11);
+const $$createType13 = cne$0.RunSummary.createFrom;
+const $$createType14 = $Create.Array($$createType13);
+const $$createType15 = cne$0.ScheduleState.createFrom;
+const $$createType16 = $Create.Nullable($$createType15);
+const $$createType17 = $models.CatchUpInfo.createFrom;
+const $$createType18 = $Create.Nullable($$createType17);
+const $$createType19 = cne$0.Status.createFrom;
+const $$createType20 = $Create.Nullable($$createType19);

@@ -333,6 +333,17 @@ type AutoUpdateStatus struct {
 	StaleEnabled bool `json:"staleEnabled"`
 	// StartWhenAvailable 表示"错过时间后是否补跑"（两个任务都满足才为 true）
 	StartWhenAvailable bool `json:"startWhenAvailable"`
+	// LastRun / LastResult 是主日更任务上一次的运行时间与返回码。
+	//
+	// ⚠ 只看"已开启 + 下次 17:30"不够：实测任务确实跑了，但退出码 **9009**
+	//（包装脚本里调的 cne 不存在），一次都没真正更新过。
+	LastRun        string `json:"lastRun,omitempty"`
+	LastResult     string `json:"lastResult,omitempty"`
+	LastResultHint string `json:"lastResultHint,omitempty"`
+	// WrapperPath 是任务调用的包装脚本；WrapperBroken 表示它里面的 cne 解析不到
+	WrapperPath   string `json:"wrapperPath,omitempty"`
+	WrapperCne    string `json:"wrapperCne,omitempty"`
+	WrapperBroken bool   `json:"wrapperBroken"`
 	// Summary 是人类可读的一句话
 	Summary string `json:"summary"`
 	// Warning 是需要提醒用户的问题（例如"错过不会补跑"）
@@ -361,6 +372,17 @@ func (s *CneUpdateService) AutoUpdateStatus() (*AutoUpdateStatus, error) {
 	st.Enabled = st.DailyEnabled || st.StaleEnabled
 	st.StartWhenAvailable = state.Daily.StartWhenAvailable && state.Stale.StartWhenAvailable
 
+	st.LastRun = state.Daily.LastRun
+	st.LastResult = state.Daily.LastResult
+	st.LastResultHint = state.Daily.LastResultHint
+	st.WrapperPath = state.WrapperPath
+	if state.WrapperPath != "" {
+		if info, err := cne.InspectWrapper(state.WrapperPath); err == nil {
+			st.WrapperCne = info.CnePath
+			st.WrapperBroken = info.Broken
+		}
+	}
+
 	switch {
 	case !state.Daily.Registered && !state.Stale.Registered:
 		st.Summary = "自动更新未配置：两个计划任务都不存在"
@@ -368,6 +390,17 @@ func (s *CneUpdateService) AutoUpdateStatus() (*AutoUpdateStatus, error) {
 	case !st.Enabled:
 		st.Summary = "自动更新已关闭"
 		st.Warning = "任务存在但被禁用，到点不会跑。"
+	case st.WrapperBroken:
+		st.Summary = "自动更新已开启，但**任务到点会失败**"
+		st.Warning = fmt.Sprintf(
+			"包装脚本 %s 里调用的 cne 找不到（脚本里写的是 %q），"+
+				"任务会在启动后立刻以 9009 退出 —— 看起来每天"+
+				"都在跑，实际一次都没更新。点下面的按钮可以把它改成解析到的绝对路径。",
+			state.WrapperPath, "cne")
+	case st.LastResult != "" && st.LastResultHint != "" && st.LastResultHint != "成功":
+		st.Summary = "自动更新已开启，但上次运行失败"
+		st.Warning = fmt.Sprintf("上次运行（%s）结果：%s",
+			orDashText(st.LastRun), st.LastResultHint)
 	case !st.StartWhenAvailable:
 		st.Summary = "自动更新已开启，但**错过时间后不会补跑**"
 		st.Warning = fmt.Sprintf(
@@ -379,6 +412,45 @@ func (s *CneUpdateService) AutoUpdateStatus() (*AutoUpdateStatus, error) {
 		st.Summary = "自动更新已开启，且错过时间后会补跑"
 	}
 	return st, nil
+}
+
+func orDashText(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "—"
+	}
+	return s
+}
+
+// InspectAutoUpdateWrapper 报告包装脚本当前调用的是哪个 cne、是否可用。
+func (s *CneUpdateService) InspectAutoUpdateWrapper() (cne.WrapperInfo, error) {
+	state, err := cne.QuerySchedule()
+	if err != nil {
+		return cne.WrapperInfo{}, err
+	}
+	if state.WrapperPath == "" {
+		return cne.WrapperInfo{}, fmt.Errorf("没有找到包装脚本（任务命令行里解析不出来）")
+	}
+	return cne.InspectWrapper(state.WrapperPath)
+}
+
+// RepairAutoUpdateWrapper 把包装脚本里的 cne 命令改成能用的绝对路径。
+//
+// 只改 `set "CNE=…"` 那一行，并留 .bak 备份；其余内容不动。
+func (s *CneUpdateService) RepairAutoUpdateWrapper() (cne.WrapperInfo, error) {
+	state, err := cne.QuerySchedule()
+	if err != nil {
+		return cne.WrapperInfo{}, err
+	}
+	path := state.WrapperPath
+	if path == "" {
+		return cne.WrapperInfo{}, fmt.Errorf("没有找到包装脚本（任务命令行里解析不出来）")
+	}
+	info, err := cne.RepairWrapper(path)
+	if err != nil {
+		return info, err
+	}
+	slog.Info("包装脚本已修复", "path", path, "cne", info.CnePath)
+	return info, nil
 }
 
 func firstClock(state *cne.ScheduleState) string {

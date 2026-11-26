@@ -149,6 +149,29 @@ async function toggleAutoUpdate(enabled: boolean) {
 }
 
 /**
+ * 修复包装脚本里调用的 cne。
+ *
+ * 实测：`cne-daily.cmd` 里写的是 `set "CNE=cne"`，而 pip 装出来的命令叫
+ * `cnequity` —— 任务每天照常启动、立刻以 9009 退出，等于自动更新从未生效。
+ * 这个按钮把那一行改成解析出来的绝对路径（改前留 .bak 备份）。
+ */
+async function repairWrapper() {
+  if (busy.value) return;
+  busy.value = "wrapper";
+  error.value = "";
+  message.value = "";
+  try {
+    const info = await api.repairAutoUpdateWrapper();
+    message.value = `包装脚本已修复：cne → ${info.cnePath || info.cneCommand}（已留 .bak 备份）`;
+    await loadAutoUpdate();
+    await loadSchedule();
+  } catch (e) {
+    error.value = errorMessage(e);
+  } finally {
+    busy.value = "";
+  }
+}
+/**
  * 打开"错过计划时间后尽快启动"。
  *
  * ⚠ 这是"自动更新看起来配好了、实际不生效"的关键修复：
@@ -792,13 +815,22 @@ onUnmounted(stopPolling);
                 {{ busy === 'auto' ? '切换中…' : autoUpdate?.enabled ? '关闭自动更新' : '开启自动更新' }}
               </Button>
               <Button
+                v-if="autoUpdate?.wrapperBroken"
+                size="sm"
+                variant="destructive"
+                :disabled="!!busy"
+                @click="repairWrapper"
+              >
+                {{ busy === "wrapper" ? "修复中…" : "修复包装脚本" }}
+              </Button>
+              <Button
                 v-if="autoUpdate && !autoUpdate.startWhenAvailable"
                 size="sm"
                 variant="default"
                 :disabled="!!busy"
                 @click="fixScheduleSettings"
               >
-                {{ busy === 'fix' ? '修复中…' : '修复：错过也补跑' }}
+                {{ busy === "fix" ? "修复中…" : "修复：错过也补跑" }}
               </Button>
             </div>
           </div>
@@ -812,6 +844,20 @@ onUnmounted(stopPolling);
           <p v-else-if="autoUpdate?.warning" class="text-[11px] text-amber-600">{{ autoUpdate.warning }}</p>
           <p v-else-if="autoUpdate?.summary" class="text-muted-foreground text-[11px]">
             {{ autoUpdate.summary }}
+          </p>
+          <!-- 上次运行结果：任务"跑了但失败"时，这一行是唯一能看出来的地方 -->
+          <p
+            v-if="autoUpdate?.lastRun || autoUpdate?.lastResult"
+            class="text-[11px]"
+            :class="autoUpdate?.lastResultHint && autoUpdate.lastResultHint !== '成功' ? 'text-rose-600' : 'text-muted-foreground'"
+          >
+            上次运行：{{ autoUpdate.lastRun || "—" }} · 结果
+            {{ autoUpdate.lastResult || "—" }}
+            <span v-if="autoUpdate.lastResultHint">（{{ autoUpdate.lastResultHint }}）</span>
+          </p>
+          <p v-if="autoUpdate?.wrapperPath" class="text-muted-foreground text-[11px]">
+            包装脚本：<code>{{ autoUpdate.wrapperPath }}</code>
+            <span v-if="autoUpdate.wrapperCne">· cne：<code>{{ autoUpdate.wrapperCne }}</code></span>
           </p>
           <div class="flex flex-wrap items-center gap-2">
             <span class="text-muted-foreground text-xs">当前生效的任务：</span>

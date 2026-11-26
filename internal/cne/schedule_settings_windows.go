@@ -85,20 +85,72 @@ func ApplyRecommendedSettings(taskName string) error {
 // SetTaskEnabled 启用/禁用一个任务。
 //
 // 关了之后应用不运行时也不会自动更新 —— 这就是"自动更新开关"的实现。
+//
+// ⚠ **不能只用 `schtasks /change /enable|/disable`**：实测本机两个任务
+// （Author=当前用户、Logon Mode=Interactive only、创建时没带 /RU+/RP）
+// 在 `/change` 时会让 schtasks 交互式索要"run as password"：
+//
+//	Please enter the run as password for 19230:  ← 应用里没有控制台，直接失败
+//	ERROR: Access is denied.
+//
+// 所以先走 PowerShell 的 Enable-/Disable-ScheduledTask（走 COM，按任务 ACL
+// 授权，不会索要密码）；只有它不可用（老系统/被策略禁用）时才退回 schtasks。
 func SetTaskEnabled(taskName string, enabled bool) error {
 	if !isKnownTask(taskName) {
 		return fmt.Errorf("只允许改本项目的两个任务，收到 %q", taskName)
 	}
-	verb := "/disable"
+	cmdlet, verb := "Disable-ScheduledTask", "/disable"
+	human := "关闭"
 	if enabled {
-		verb = "/enable"
+		cmdlet, verb = "Enable-ScheduledTask", "/enable"
+		human = "开启"
 	}
+	script := fmt.Sprintf(
+		"$ErrorActionPreference='Stop'; %s -TaskName '%s' | Out-Null", cmdlet, taskName)
+	if out, err := runTaskPowerShell(script); err == nil {
+		return nil
+	} else if lv := integrityLevel(); strings.Contains(strings.ToLower(lv), "low") {
+		return fmt.Errorf("%s %s 失败，而且**根因很可能是完整性级别**：\n"+
+			"  当前进程完整性级别 = %s（低完整性无法激活 COM 服务器）\n"+
+			"  原始错误：%v（%s）",
+			human, taskName, lv, err, strings.TrimSpace(decodeConsole(out)))
+	}
+
+	// 退路：schtasks。若这里也失败，多半就是上面注释里的"索要密码"，
+	// 把这条判断直接写进错误信息，别让用户对着"拒绝访问"猜。
 	out, err := runSchtasks("/change", "/tn", taskName, verb)
-	if err != nil {
-		return fmt.Errorf("%s %s 失败：%v（%s）", verb, taskName, err,
-			strings.TrimSpace(decodeConsole(out)))
+	if err == nil {
+		return nil
 	}
-	return nil
+	text := strings.TrimSpace(decodeConsole(out))
+	hint := ""
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, "password") || strings.Contains(text, "密码") ||
+		strings.Contains(lower, "access is denied") || strings.Contains(text, "拒绝访问") {
+		// 先看真实的权限来源（任务所有者/ACL），别让用户对着"拒绝访问"猜。
+		// 这类失败跟"路径/完整性"无关，不必再附整份 schtasks 诊断。
+		return fmt.Errorf("%s %s 失败：拒绝访问%s", human, taskName, writeDeniedHint(taskName))
+	}
+	return fmt.Errorf("%s %s 失败：%v（%s）%s", human, taskName, err, text, hint)
+}
+
+// runTaskPowerShell 跑一段 PowerShell（用于计划任务的 COM 操作）。
+//
+// 与 ApplyRecommendedSettings 相同的两层兜底：先 hiddenCommand（有 Dir、
+// 不弹窗），失败再裸调用；两者都失败才返回第一次的输出与错误。
+func runTaskPowerShell(script string) ([]byte, error) {
+	args := []string{"-NoProfile", "-NonInteractive", "-Command", script}
+	out, err := hiddenCommand("powershell", args...).CombinedOutput()
+	if err == nil {
+		return out, nil
+	}
+	plain := exec.Command("powershell", args...)
+	if out2, err2 := plain.CombinedOutput(); err2 == nil {
+		return out2, nil
+	} else if strings.TrimSpace(decodeConsole(out2)) != "" {
+		return out2, err2
+	}
+	return out, err
 }
 
 // TaskEnabled 判断任务当前是启用还是禁用。

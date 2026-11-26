@@ -402,6 +402,23 @@ export class AutoUpdateStatus {
     "startWhenAvailable": boolean;
 
     /**
+     * LastRun / LastResult 是主日更任务上一次的运行时间与返回码。
+     * 
+     * ⚠ 只看"已开启 + 下次 17:30"不够：实测任务确实跑了，但退出码 **9009**
+     * （包装脚本里调的 cne 不存在），一次都没真正更新过。
+     */
+    "lastRun"?: string;
+    "lastResult"?: string;
+    "lastResultHint"?: string;
+
+    /**
+     * WrapperPath 是任务调用的包装脚本；WrapperBroken 表示它里面的 cne 解析不到
+     */
+    "wrapperPath"?: string;
+    "wrapperCne"?: string;
+    "wrapperBroken": boolean;
+
+    /**
      * Summary 是人类可读的一句话
      */
     "summary": string;
@@ -424,6 +441,9 @@ export class AutoUpdateStatus {
         }
         if (!("startWhenAvailable" in $$source)) {
             this["startWhenAvailable"] = false;
+        }
+        if (!("wrapperBroken" in $$source)) {
+            this["wrapperBroken"] = false;
         }
         if (!("summary" in $$source)) {
             this["summary"] = "";

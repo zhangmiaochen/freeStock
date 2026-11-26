@@ -738,6 +738,19 @@ export class TaskInfo {
     "lastRun": string;
 
     /**
+     * LastResultHint 把 LastResult 的返回码翻成人话。
+     * 
+     * ⚠ 这一条是实报：任务 17:30 确实"跑了"，但退出码 9009（命令未找到）——
+     * 界面上只显示 Ready、下次 17:30，看起来一切正常，实际一次都没更新成功。
+     */
+    "lastResultHint": string;
+
+    /**
+     * WrapperExists 表示任务调用的包装脚本是否存在
+     */
+    "wrapperExists": boolean;
+
+    /**
      * Command 是任务实际执行的命令行
      */
     "command": string;
@@ -783,6 +796,12 @@ export class TaskInfo {
         if (!("lastRun" in $$source)) {
             this["lastRun"] = "";
         }
+        if (!("lastResultHint" in $$source)) {
+            this["lastResultHint"] = "";
+        }
+        if (!("wrapperExists" in $$source)) {
+            this["wrapperExists"] = false;
+        }
         if (!("command" in $$source)) {
             this["command"] = "";
         }
@@ -808,6 +827,54 @@ export class TaskInfo {
     static createFrom($$source: any = {}): TaskInfo {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new TaskInfo($$parsedSource as Partial<TaskInfo>);
+    }
+}
+
+/**
+ * WrapperInfo 是包装脚本的检查结果。
+ */
+export class WrapperInfo {
+    "path": string;
+
+    /**
+     * CneCommand 是脚本里当前用来跑的 cne 命令（第一行 set "CNE=…"）
+     */
+    "cneCommand": string;
+
+    /**
+     * CnePath 是把 CneCommand 解析成可执行文件后的路径（解析不到为空）
+     */
+    "cnePath": string;
+
+    /**
+     * Broken 表示脚本调用的 cne 找不到 —— 任务会以 9009 退出，等于没跑
+     */
+    "broken": boolean;
+
+    /** Creates a new WrapperInfo instance. */
+    constructor($$source: Partial<WrapperInfo> = {}) {
+        if (!("path" in $$source)) {
+            this["path"] = "";
+        }
+        if (!("cneCommand" in $$source)) {
+            this["cneCommand"] = "";
+        }
+        if (!("cnePath" in $$source)) {
+            this["cnePath"] = "";
+        }
+        if (!("broken" in $$source)) {
+            this["broken"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new WrapperInfo instance from a string or object.
+     */
+    static createFrom($$source: any = {}): WrapperInfo {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new WrapperInfo($$parsedSource as Partial<WrapperInfo>);
     }
 }
 

@@ -44,6 +44,13 @@ type TaskInfo struct {
 	LastResult string `json:"lastResult"`
 	// LastRun 是上次运行时间
 	LastRun string `json:"lastRun"`
+	// LastResultHint 把 LastResult 的返回码翻成人话。
+	//
+	// ⚠ 这一条是实报：任务 17:30 确实"跑了"，但退出码 9009（命令未找到）——
+	// 界面上只显示 Ready、下次 17:30，看起来一切正常，实际一次都没更新成功。
+	LastResultHint string `json:"lastResultHint"`
+	// WrapperExists 表示任务调用的包装脚本是否存在
+	WrapperExists bool `json:"wrapperExists"`
 	// Command 是任务实际执行的命令行
 	Command string `json:"command"`
 	// Enabled 表示任务是启用还是禁用 —— 也就是"自动更新开没开"
@@ -78,8 +85,8 @@ func Query(name string) (*TaskInfo, error) {
 	}
 	info.Registered = true
 	info.NextRun = fieldOf(text, "Next Run Time", "下次运行时间")
-	info.Status = fieldOf(text, "Status", "状态")
-	info.LastResult = fieldOf(text, "Last Result", "上次运行结果")
+	info.Status = fieldOf(text, "Status", "状态", "模式")
+	info.LastResult = fieldOf(text, "Last Result", "上次结果", "上次运行结果")
 	info.LastRun = fieldOf(text, "Last Run Time", "上次运行时间")
 	info.Command = fieldOf(text, "Task To Run", "要运行的任务")
 	info.ScheduledState = fieldOf(text, "Scheduled Task State", "计划任务状态")
@@ -88,7 +95,61 @@ func Query(name string) (*TaskInfo, error) {
 	// StartWhenAvailable 的读取不可靠：schtasks 不一定输出该字段，
 	// 所以单独标一个 known，让界面区分"关着"和"读不到"
 	info.StartWhenAvailable, info.StartWhenAvailableKnown = StartWhenAvailable(name)
+	info.LastResultHint = explainTaskResult(info.LastResult)
+	if script := extractScriptPath(info.Command); script != "" {
+		if _, statErr := os.Stat(script); statErr == nil {
+			info.WrapperExists = true
+		}
+	}
 	return info, nil
+}
+
+// explainTaskResult 把计划的"上次运行结果"翻译成可操作的一句话。
+func explainTaskResult(raw string) string {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return ""
+	}
+	lower := strings.ToLower(text)
+	switch {
+	case text == "0", lower == "0x0", strings.HasPrefix(lower, "0x00000000"):
+		return "成功"
+	case text == "9009", lower == "0x2329":
+		return "命令未找到（9009）：包装脚本里调用的程序不在 PATH 上"
+	case text == "1", lower == "0x1":
+		return "失败（1）：脚本返回错误，详见 cne 日志"
+	case lower == "0x80070002", text == "2147942402":
+		return "找不到文件（0x80070002）：任务调用的脚本/程序不存在"
+	case lower == "0x80070005", text == "2147942405":
+		return "拒绝访问（0x80070005）"
+	case text == "267011", lower == "0x41303":
+		return "尚未运行过"
+	case text == "267009", lower == "0x41301":
+		return "正在运行"
+	case text == "267014", lower == "0x41306":
+		return "被用户终止"
+	}
+	return ""
+}
+
+// taskFailureNote 判断"上次运行是不是失败了"，失败时返回一句提示。
+func taskFailureNote(info TaskInfo) string {
+	if !info.Registered {
+		return ""
+	}
+	result := strings.TrimSpace(info.LastResult)
+	if result == "" || result == "0" || strings.HasPrefix(strings.ToLower(result), "0x00000000") {
+		return ""
+	}
+	// 267011(0x41303) = 还没跑过，不算失败
+	if result == "267011" || strings.EqualFold(result, "0x41303") {
+		return ""
+	}
+	hint := info.LastResultHint
+	if hint == "" {
+		hint = "返回码 " + result
+	}
+	return fmt.Sprintf("%s 上次运行失败：%s", info.Name, hint)
 }
 
 // ScheduleState 是界面上要显示的整体状态。
@@ -126,6 +187,12 @@ func QuerySchedule() (*ScheduleState, error) {
 		}
 	}
 	state.Summary = summarizeSchedule(state)
+	if note := taskFailureNote(state.Daily); note != "" {
+		state.Summary += "；⚠ " + note
+	}
+	if !state.Daily.WrapperExists && state.Daily.Registered && state.Daily.Command != "" {
+		state.Summary += "；⚠ 包装脚本不存在，任务启动就会失败"
+	}
 	state.Note = "这两个任务是 CNEquity 侧已注册的；freeStock 接管时应当**修改它们**，" +
 		"而不是新建一套（两套并存会双跑、抢 cne 的写入锁）。" +
 		"同时请确认 CNEquity 控制台里的「数据自动更新」保持关闭。"
@@ -331,7 +398,11 @@ func isNotFound(text string) bool {
 // fieldOf 从 `schtasks /fo LIST /v` 的输出里取一个字段值。
 //
 // 支持中英文字段名 —— 系统语言不同字段名也不同。
-func fieldOf(text, en, zh string) string {
+// fieldOf 取一个字段值；keys 支持多个别名（不同 Windows 语言/版本的标签不同）。
+//
+// ⚠ 中文标签实测是「上次结果」「模式」，不是想当然的「上次运行结果」「状态」——
+// 写错一个词，界面上就会出现"已就绪、上次成功"的假象（9009 读不出来）。
+func fieldOf(text string, keys ...string) string {
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimRight(line, "\r")
 		idx := strings.Index(line, ":")
@@ -339,8 +410,10 @@ func fieldOf(text, en, zh string) string {
 			continue
 		}
 		key := strings.TrimSpace(line[:idx])
-		if strings.EqualFold(key, en) || key == zh {
-			return strings.TrimSpace(line[idx+1:])
+		for _, want := range keys {
+			if strings.EqualFold(key, want) || key == want {
+				return strings.TrimSpace(line[idx+1:])
+			}
 		}
 	}
 	return ""

@@ -13,5 +13,6 @@ export {
     ScheduleState,
     Status,
     StepInfo,
-    TaskInfo
+    TaskInfo,
+    WrapperInfo
 } from "./models.js";
