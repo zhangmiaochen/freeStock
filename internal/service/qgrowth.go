@@ -589,11 +589,18 @@ func qGrowthPlanRows(held []score.Row, rows []score.Row, target map[string]int) 
 			Reason: "不在本期质量成长名单", IsExecutable: true,
 		})
 	}
+	// 同一代码只能出一行：候选表若因数据叠加出现重复代码，会生成两条 add，
+	// 应用时「整表 DELETE 后连续 INSERT 同一代码」直接撞唯一键（实测 002832 复现）。
+	seen := make(map[string]bool, len(rows))
 	for _, row := range rows {
 		want, ok := target[row.Code]
 		if !ok {
 			continue
 		}
+		if seen[row.Code] {
+			continue
+		}
+		seen[row.Code] = true
 		cur := 0
 		if h, ok := heldByCode[row.Code]; ok {
 			cur = h.PositionLayers

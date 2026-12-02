@@ -359,7 +359,13 @@ func (s *Store) ApplyRotation(portfolioID string, tradeDate string, actions []Ap
 			INSERT INTO portfolio_position (
 				portfolio_id, ts_code, name, entry_price, entry_date, position_layers, position_weight,
 				source_type, holding_type, strategy_tag, last_action, created_at, updated_at
-			) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+			ON CONFLICT(portfolio_id, ts_code) DO UPDATE SET
+				name=excluded.name, entry_price=excluded.entry_price, entry_date=excluded.entry_date,
+				position_layers=excluded.position_layers, position_weight=excluded.position_weight,
+				source_type=excluded.source_type, holding_type=excluded.holding_type,
+				strategy_tag=excluded.strategy_tag, last_action=excluded.last_action,
+				updated_at=excluded.updated_at`,
 			portfolioID, code, name, round(entryPrice, 4), entryDate,
 			target, round(weight, 4),
 			sourceType,

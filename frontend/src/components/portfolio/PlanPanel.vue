@@ -146,7 +146,8 @@ const layerSummary = computed(() => {
 // 质量成长只在月末调仓日给目标名单；那天没执行（自动应用被拦、或人不在），
 // 隔天开始面板只剩 keep，用户就"没法补"了。后端已有
 // ApplyRotationAt(portfolioID, date)，这里把它接出来。
-const confirmingComplement = ref(false);
+const previewingComplement = ref(false);
+const complementPreview = ref<PlanResult | null>(null);
 const complementing = ref(false);
 const complementMessage = ref("");
 
@@ -165,6 +166,22 @@ const canComplement = computed(() => {
   return (plan.holdings?.length ?? 0) > 0;
 });
 
+async function loadComplementPreview() {
+  if (previewingComplement.value) return;
+  previewingComplement.value = true;
+  complementMessage.value = "";
+  try {
+    complementPreview.value = await api.portfolio.previewRotationAt(
+      props.plan.portfolioId,
+      props.plan.prevRebalanceDate ?? 0,
+    );
+  } catch (e) {
+    complementMessage.value = errorMessage(e);
+  } finally {
+    previewingComplement.value = false;
+  }
+}
+
 async function doComplement() {
   if (complementing.value) return;
   complementing.value = true;
@@ -177,7 +194,6 @@ async function doComplement() {
     complementMessage.value =
       `已按 ${prevDateText.value} 的结论补做：新增 ${result.applied.added} 只、` +
       `减仓 ${result.applied.reduced} 只、清仓 ${result.applied.cleared} 只`;
-    confirmingComplement.value = false;
     emit("applied");
   } catch (e) {
     complementMessage.value = errorMessage(e);
@@ -266,31 +282,47 @@ function fmtSigned(value: number | undefined, digits = 2): string {
             最近一个月末调仓日 <b>{{ prevDateText }}</b> 已过，当前只显示持仓。
             若那天没执行（或想按那天的结论补做）：
           </span>
-          <Button size="xs" variant="outline" @click="confirmingComplement = true">
-            补做 {{ prevDateText }} 的调仓
+          <Button size="xs" variant="outline" :disabled="previewingComplement" @click="loadComplementPreview">
+            {{ previewingComplement ? "重算中…" : `按 ${prevDateText} 重算并预览` }}
           </Button>
         </div>
-        <div v-if="confirmingComplement" class="mt-2 space-y-1.5">
+        <!-- 预览：先看清"按那天的数据"到底要做什么，再决定应用 -->
+        <div v-if="complementPreview" class="mt-2 space-y-1.5">
           <p class="text-muted-foreground">
-            将按 {{ prevDateText }} 的行情/财报重算目标名单，并**按现价**应用到当前持仓
-            （成交流水保留，可回滚）。
+            按 {{ prevDateText }} 的数据重算结果：{{ complementPreview.plan?.rows?.length ?? 0 }} 条动作
+            <span v-if="!(complementPreview.plan?.rows?.length)">
+              （没有动作）
+            </span>
           </p>
+          <div v-if="(complementPreview.plan?.rows?.length ?? 0) > 0" class="max-h-40 overflow-auto rounded border">
+            <table class="w-full text-[11px]">
+              <thead class="bg-muted/40 text-muted-foreground">
+                <tr><th class="px-2 py-1 text-left">动作</th><th class="px-2 py-1 text-left">代码</th><th class="px-2 py-1 text-left">名称</th><th class="px-2 py-1 text-right">层数</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in complementPreview.plan?.rows ?? []" :key="row.tsCode" class="border-t">
+                  <td class="px-2 py-0.5">{{ row.actionLabel || row.action }}</td>
+                  <td class="px-2 py-0.5 font-mono">{{ row.tsCode }}</td>
+                  <td class="px-2 py-0.5">{{ row.name }}</td>
+                  <td class="px-2 py-0.5 text-right">{{ row.currentLayers }} → {{ row.targetLayers }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
           <div class="flex items-center gap-2">
-            <Button
-              size="xs"
-              variant="destructive"
-              :disabled="complementing"
-              @click="doComplement"
-            >
-              {{ complementing ? "应用中…" : "确认补做" }}
+            <Button size="xs" variant="destructive" :disabled="complementing" @click="doComplement">
+              {{ complementing ? "应用中…" : "确认应用这份预览" }}
             </Button>
-            <Button size="xs" variant="ghost" :disabled="complementing" @click="confirmingComplement = false">
+            <Button size="xs" variant="ghost" :disabled="complementing" @click="complementPreview = null">
               取消
             </Button>
           </div>
         </div>
+
         <p v-if="complementMessage" class="text-muted-foreground mt-1">{{ complementMessage }}</p>
-      </div>      <!-- 仓位变化汇总：不用自己对照上一次的持仓 -->
+      </div>
+
+      <!-- 仓位变化汇总：不用自己对照上一次的持仓 -->
       <div
         v-if="rows.length > 0"
         class="bg-muted/30 flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-3 py-2 text-[11px]"

@@ -648,6 +648,9 @@ export const api = {
     /** 一键应用建议（手动组合会被拒绝） */
     applyRotation: (portfolioID: string) =>
       PortfolioService.ApplyRotation(portfolioID) as Promise<ApplyResult>,
+    /** 补做前预览：按指定日期重算建议（只读，不写库） */
+    previewRotationAt: (portfolioID: string, date: number) =>
+      PortfolioService.PreviewRotationAt(portfolioID, date) as Promise<PlanResult>,
     /** 用**指定日期**的建议补做调仓（月末那天漏做时用） */
     applyRotationAt: (portfolioID: string, date: number) =>
       PortfolioService.ApplyRotationAt(portfolioID, date) as Promise<ApplyResult>,

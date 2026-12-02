@@ -1414,6 +1414,26 @@ func (s *PortfolioService) ApplyRotation(portfolioID string) (*ApplyResult, erro
 	return s.applyRotationWithPlan(portfolioID, nil)
 }
 
+// PreviewRotationAt（补做前预览）：按指定日期重算建议，**只读、不写库**。
+//
+// 有了它，补做才能"先看再应用" —— 月末那天的结论可能和今天重算的不一样
+// （实测：11-30 当天是空名单→全清；今天按 11-30 重算却出现了买入候选），
+// 直接应用等于按未知结论下单。
+func (s *PortfolioService) PreviewRotationAt(portfolioID string, date int) (*PlanResult, error) {
+	store, err := s.db()
+	if err != nil {
+		return nil, err
+	}
+	item, err := store.Get(portfolioID)
+	if err != nil {
+		return nil, err
+	}
+	if item.StrategyID != portfolio.StrategyQualityGrowth {
+		return nil, fmt.Errorf("「补做」只支持质量成长策略，当前是 %s", item.StrategyLabel)
+	}
+	return s.buildQualityGrowthPlanAt(item, store, date)
+}
+
 // ApplyRotationAt 用**指定日期**的建议应用调仓（补做机制用）。
 //
 // 与 ApplyRotation 的唯一区别：计划不是按最新交易日算，而是按 date 那天的
@@ -1477,7 +1497,17 @@ func (s *PortfolioService) applyRotationWithPlan(
 	}
 
 	actions := make([]portfolio.ApplyAction, 0, len(plan.Plan.Rows))
+	// 同一代码只保留第一次出现的动作：重复行会让「整表 DELETE + 逐行 INSERT」
+	// 撞唯一键（portfolio_position 主键），整次应用回滚。
+	// 计划层已去重，这里再兜一层，防止其他策略/历史数据带进重复代码。
+	seenAction := make(map[string]bool, len(plan.Plan.Rows))
 	for _, row := range plan.Plan.Rows {
+		if code := row.Code; code != "" {
+			if seenAction[code] {
+				continue
+			}
+			seenAction[code] = true
+		}
 		// ⚠ **持仓行必须全部传入**，不能只传可执行的。
 		//
 		// Store.ApplyRotation 是"整表 DELETE 再 INSERT"（参考实现如此），

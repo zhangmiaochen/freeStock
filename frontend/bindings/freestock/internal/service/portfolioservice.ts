@@ -434,6 +434,19 @@ export function PreviewEmail(): $CancellablePromise<$models.EmailPreview | null>
     });
 }
 
+/**
+ * PreviewRotationAt（补做前预览）：按指定日期重算建议，**只读、不写库**。
+ * 
+ * 有了它，补做才能"先看再应用" —— 月末那天的结论可能和今天重算的不一样
+ * （实测：11-30 当天是空名单→全清；今天按 11-30 重算却出现了买入候选），
+ * 直接应用等于按未知结论下单。
+ */
+export function PreviewRotationAt(portfolioID: string, date: number): $CancellablePromise<$models.PlanResult | null> {
+    return $Call.ByID(465740271, portfolioID, date).then(($result: any) => {
+        return $$createType6($result);
+    });
+}
+
 export function RefreshBackfill(strategyID: string, startDate: number, endDate: number, limit: number, force: boolean): $CancellablePromise<$models.BackfillResult | null> {
     return $Call.ByID(1067070197, strategyID, startDate, endDate, limit, force).then(($result: any) => {
         return $$createType42($result);
