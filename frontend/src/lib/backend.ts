@@ -648,6 +648,9 @@ export const api = {
     /** 一键应用建议（手动组合会被拒绝） */
     applyRotation: (portfolioID: string) =>
       PortfolioService.ApplyRotation(portfolioID) as Promise<ApplyResult>,
+    /** 用**指定日期**的建议补做调仓（月末那天漏做时用） */
+    applyRotationAt: (portfolioID: string, date: number) =>
+      PortfolioService.ApplyRotationAt(portfolioID, date) as Promise<ApplyResult>,
 
     // ---- 资金（本金 / 现金 / 持仓市值）----
     //

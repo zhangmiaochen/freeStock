@@ -837,11 +837,18 @@ func (s *PortfolioService) buildQualityGrowthPlanAt(item portfolio.Portfolio, st
 		notes = append(notes, "今日在月末调仓窗口内：下面就是本次调仓的目标名单。")
 	}
 
+	// 取数是否真的齐了：行情覆盖 + 指数都有，才算"候选为空是真实结论"。
+	// 两者任一缺失时，绝不能让"空名单"变成清仓理由。
+	dataOK := len(priceBars) >= 500 && len(benchmark) > 0 && len(days) > 0
+
 	res := &PlanResult{
-		PortfolioID:   item.ID,
-		PortfolioName: item.Name,
-		StrategyID:    item.StrategyID,
-		StrategyLabel: item.StrategyLabel,
+		PortfolioID:       item.ID,
+		PortfolioName:     item.Name,
+		StrategyID:        item.StrategyID,
+		StrategyLabel:     item.StrategyLabel,
+		DataOK:            dataOK,
+		InRebalanceWindow: isRebalanceWindowDate(latest),
+		PrevRebalanceDate: prevRebalanceDate(latest),
 		Config: score.StrategyConfig{
 			StrategyID:           item.StrategyID,
 			MarketState:          state.State,
@@ -896,6 +903,19 @@ func lastWeekdayOfMonth(t time.Time) time.Time {
 }
 
 // nextRebalanceDate 返回 date 之后最近的一个月末调仓日（当月最后一个工作日）。
+// prevRebalanceDate 返回 date 之前（含当月已过的）最近一个月末调仓日。
+// 用于"补做"：月末那天没执行，隔天还能按那天的结论补一次。
+func prevRebalanceDate(date int) int {
+	t, err := time.Parse("20060102", strconv.Itoa(date))
+	if err != nil {
+		return 0
+	}
+	last := lastWeekdayOfMonth(t)
+	if t.Before(last) {
+		last = lastWeekdayOfMonth(t.AddDate(0, -1, 0))
+	}
+	return last.Year()*10000 + int(last.Month())*100 + last.Day()
+}
 func nextRebalanceDate(date int) string {
 	t, err := time.Parse("20060102", strconv.Itoa(date))
 	if err != nil {

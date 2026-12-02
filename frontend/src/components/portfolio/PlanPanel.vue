@@ -15,11 +15,12 @@ import { ChartCandlestick, CircleAlert, Info } from "@lucide/vue";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { api, errorMessage } from "@/lib/backend";
 import type { PlanResult, RotationRow, ScoreRow } from "@/lib/backend";
 import { trendClass } from "@/lib/format";
 
 const props = defineProps<{ plan: PlanResult }>();
-const emit = defineEmits<{ openKline: [code: string] }>();
+const emit = defineEmits<{ openKline: [code: string]; applied: [] }>();
 
 type Tab = "rotation" | "candidates" | "compare";
 const active = ref<Tab>("rotation");
@@ -140,6 +141,50 @@ const layerSummary = computed(() => {
   };
 });
 
+// ---- 补做上一次月末调仓 ----
+//
+// 质量成长只在月末调仓日给目标名单；那天没执行（自动应用被拦、或人不在），
+// 隔天开始面板只剩 keep，用户就"没法补"了。后端已有
+// ApplyRotationAt(portfolioID, date)，这里把它接出来。
+const confirmingComplement = ref(false);
+const complementing = ref(false);
+const complementMessage = ref("");
+
+const prevDateText = computed(() => {
+  const date = props.plan.prevRebalanceDate ?? 0;
+  if (!date) return "";
+  const s = String(date);
+  return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+});
+
+const canComplement = computed(() => {
+  const plan = props.plan;
+  if (plan.strategyId !== "quality_growth_pullback") return false;
+  if (plan.inRebalanceWindow) return false;
+  if (!plan.prevRebalanceDate) return false;
+  return (plan.holdings?.length ?? 0) > 0;
+});
+
+async function doComplement() {
+  if (complementing.value) return;
+  complementing.value = true;
+  complementMessage.value = "";
+  try {
+    const result = await api.portfolio.applyRotationAt(
+      props.plan.portfolioId,
+      props.plan.prevRebalanceDate ?? 0,
+    );
+    complementMessage.value =
+      `已按 ${prevDateText.value} 的结论补做：新增 ${result.applied.added} 只、` +
+      `减仓 ${result.applied.reduced} 只、清仓 ${result.applied.cleared} 只`;
+    confirmingComplement.value = false;
+    emit("applied");
+  } catch (e) {
+    complementMessage.value = errorMessage(e);
+  } finally {
+    complementing.value = false;
+  }
+}
 function actionVariant(action: string): "default" | "secondary" | "outline" | "destructive" {
   switch (action) {
     case "clear":
@@ -213,7 +258,39 @@ function fmtSigned(value: number | undefined, digits = 2): string {
 
     <!-- ============ 调仓动作 ============ -->
     <div v-if="active === 'rotation'" class="overflow-auto">
-      <!-- 仓位变化汇总：不用自己对照上一次的持仓 -->
+      <!-- 月末调仓漏做 → 允许按那一天的数据补做 -->
+      <div v-if="canComplement" class="border-b bg-amber-500/10 px-3 py-2 text-[11px]">
+        <div class="flex flex-wrap items-center gap-2">
+          <CircleAlert class="size-3.5 shrink-0 text-amber-600" />
+          <span>
+            最近一个月末调仓日 <b>{{ prevDateText }}</b> 已过，当前只显示持仓。
+            若那天没执行（或想按那天的结论补做）：
+          </span>
+          <Button size="xs" variant="outline" @click="confirmingComplement = true">
+            补做 {{ prevDateText }} 的调仓
+          </Button>
+        </div>
+        <div v-if="confirmingComplement" class="mt-2 space-y-1.5">
+          <p class="text-muted-foreground">
+            将按 {{ prevDateText }} 的行情/财报重算目标名单，并**按现价**应用到当前持仓
+            （成交流水保留，可回滚）。
+          </p>
+          <div class="flex items-center gap-2">
+            <Button
+              size="xs"
+              variant="destructive"
+              :disabled="complementing"
+              @click="doComplement"
+            >
+              {{ complementing ? "应用中…" : "确认补做" }}
+            </Button>
+            <Button size="xs" variant="ghost" :disabled="complementing" @click="confirmingComplement = false">
+              取消
+            </Button>
+          </div>
+        </div>
+        <p v-if="complementMessage" class="text-muted-foreground mt-1">{{ complementMessage }}</p>
+      </div>      <!-- 仓位变化汇总：不用自己对照上一次的持仓 -->
       <div
         v-if="rows.length > 0"
         class="bg-muted/30 flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-3 py-2 text-[11px]"

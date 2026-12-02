@@ -409,6 +409,17 @@ type PlanResult struct {
 	// 资金口径（质量成长）：当前权益、现金
 	MoneyEquity float64 `json:"moneyEquity,omitempty"`
 	MoneyCash   float64 `json:"moneyCash,omitempty"`
+	// InRebalanceWindow / PrevRebalanceDate 只在质量成长策略里有意义：
+	// 前者表示"今天是否在月末调仓窗口内"，后者给出最近一个已经过去的调仓日
+	// （用于"补做"：月末那天漏了、隔天还能按那天的结论补一次）。
+	InRebalanceWindow bool `json:"inRebalanceWindow,omitempty"`
+	PrevRebalanceDate int  `json:"prevRebalanceDate,omitempty"`
+	// DataOK 表示"这次计划的计算原料是齐的"（行情/指数/财报都拿到了）。
+	//
+	// 用来区分两种"候选为空"：
+	//   - DataOK=true 且候选为空 → 行情真的没有标的通过筛选 → **按策略清仓**；
+	//   - DataOK=false（或原料明显不足）→ 数据缺口 → 绝不能据此清仓。
+	DataOK bool `json:"dataOk"`
 }
 
 // BuildPlan 为组合生成真实的调仓建议。
@@ -647,6 +658,9 @@ func (s *PortfolioService) BuildPlan(portfolioID string) (*PlanResult, error) {
 		MaxDrawdownPct: round4(maxDrawdown),
 		Plan:           plan,
 		Holdings:       holdingRows,
+		// 低吸类策略只要拿到了当日评分行，就算"原料齐了"；
+		// 质量成长那边由 buildQualityGrowthPlanAt 自己按行情/指数覆盖度判定。
+		DataOK: len(universeScores) > 0,
 		// `candidate_pool` 是**截断前**的完整池（原实现 :2080 把
 		// `candidate_pool` 与 `candidate_ranked` 分开）：留档表与
 		// `candidate_count` 都用它，而 `plan` 内部建仓/配对用截断后的那个。

@@ -37,7 +37,7 @@ func TestPlanHasExecutableChange(t *testing.T) {
 // shouldAutoApply：只有自动组合 + 有变化才应用；手动/半自动永远不应用。
 func TestShouldAutoApply(t *testing.T) {
 	svc := &PortfolioService{}
-	change := &PlanResult{StrengthDate: 20261030, Plan: score.RotationPlan{Rows: []score.RotationRow{
+	change := &PlanResult{StrengthDate: 20261030, DataOK: true, Plan: score.RotationPlan{Rows: []score.RotationRow{
 		{Action: score.ActionAdd, IsExecutable: true, CurrentLayers: 0, TargetLayers: 3},
 	}}}
 	noChange := &PlanResult{StrengthDate: 20261030, Plan: score.RotationPlan{Rows: []score.RotationRow{
@@ -62,17 +62,26 @@ func TestShouldAutoApply(t *testing.T) {
 		t.Error("质量成长月末 + 有建仓 应自动应用")
 	}
 	// 质量成长：非月末（11-04）→ 不应用
-	midMonth := &PlanResult{StrengthDate: 20261104, Plan: score.RotationPlan{Rows: []score.RotationRow{
+	midMonth := &PlanResult{StrengthDate: 20261104, DataOK: true, Plan: score.RotationPlan{Rows: []score.RotationRow{
 		{Action: score.ActionAdd, IsExecutable: true, CurrentLayers: 0, TargetLayers: 3},
 	}}}
 	if svc.shouldAutoApply(portfolio.Portfolio{Type: portfolio.TypeAuto, StrategyID: portfolio.StrategyQualityGrowth}, midMonth) {
 		t.Error("质量成长非月末不应自动应用")
 	}
 	// 质量成长：只有清仓、没有建仓 → 不应用
-	clearOnly := &PlanResult{StrengthDate: 20261030, Plan: score.RotationPlan{Rows: []score.RotationRow{
+	// 质量成长月末：**空名单（只有清仓）也要自动执行** —— 那是策略结论
+	// （目标名单为空 = 目标层数全 0 = 持币），回测同一天也是这么做的。
+	clearOnly := &PlanResult{StrengthDate: 20261030, DataOK: true, Plan: score.RotationPlan{Rows: []score.RotationRow{
 		{Action: score.ActionClear, IsExecutable: true, CurrentLayers: 8, TargetLayers: 0},
 	}}}
-	if svc.shouldAutoApply(portfolio.Portfolio{Type: portfolio.TypeAuto, StrategyID: portfolio.StrategyQualityGrowth}, clearOnly) {
-		t.Error("只有清仓没有建仓时不应自动应用")
+	if !svc.shouldAutoApply(portfolio.Portfolio{Type: portfolio.TypeAuto, StrategyID: portfolio.StrategyQualityGrowth}, clearOnly) {
+		t.Error("质量成长月末 + 取数正常 + 空名单，应当自动清仓")
+	}
+	// 但取数不完整（DataOK=false）时绝不能清仓：那是数据缺口，不是策略结论
+	clearOnlyBroken := &PlanResult{StrengthDate: 20261030, DataOK: false, Plan: score.RotationPlan{Rows: []score.RotationRow{
+		{Action: score.ActionClear, IsExecutable: true, CurrentLayers: 8, TargetLayers: 0},
+	}}}
+	if svc.shouldAutoApply(portfolio.Portfolio{Type: portfolio.TypeAuto, StrategyID: portfolio.StrategyQualityGrowth}, clearOnlyBroken) {
+		t.Error("取数失败时不应自动清仓")
 	}
 }

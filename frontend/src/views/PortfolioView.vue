@@ -409,6 +409,11 @@ async function refreshStrength(force = false) {
   }
 }
 
+/** 补做调仓后刷新（PlanPanel 里调用 ApplyRotationAt） */
+async function onPlanApplied() {
+  await refresh();
+  await loadPlan();
+}
 /** 一键应用建议 */
 async function applyPlan() {
   if (!currentId.value || !plan.value) return;
@@ -1108,7 +1113,7 @@ onMounted(async () => {
             </p>
           </section>
 
-          <PlanPanel v-if="plan" :plan="plan" @open-kline="openKline" />
+          <PlanPanel v-if="plan" :plan="plan" @open-kline="openKline" @applied="onPlanApplied" />
 
           <!-- 流水 -->
           <section v-if="current.transactions.length" class="bg-card overflow-hidden rounded-lg border">

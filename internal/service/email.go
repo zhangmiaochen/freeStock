@@ -987,8 +987,13 @@ func (s *PortfolioService) shouldAutoApply(item portfolio.Portfolio, plan *PlanR
 		if !s.isMonthEndTradeDate(plan.StrengthDate) {
 			return false
 		}
-		// 只有清仓、没有建仓时不自动应用（数据缺口时避免"清了不买"）
-		if !planHasBuy(plan) {
+		// ⚠ 空名单也要能清仓：质量成长是"目标名单制"，
+		// **候选为空 = 目标层数全 0 = 策略要求持币**（回测也是这么执行的）。
+		// 以前这里一律要求"至少有一个建仓"，结果实盘在空名单日不动、
+		// 回测却清仓 —— 同一天两边走出不同结果（用户实报）。
+		//
+		// 防数据缺口的责任改由 DataOK 承担：取数失败时它才是 false。
+		if !plan.DataOK {
 			return false
 		}
 	}
@@ -1118,6 +1123,17 @@ func (s *PortfolioService) buildPortfolioDigest(
 			}
 		} else {
 			out.Notes = append(out.Notes, "自动应用调仓失败："+applyErr.Error())
+		}
+	} else if applyAuto && item.Type == portfolio.TypeAuto && planHasExecutableChange(plan) {
+		// 有动作却没自动应用：把**原因**写进日报，别让用户事后才发现
+		// "上个月末的调仓没执行、仓位一直没动"。
+		switch {
+		case item.StrategyID == portfolio.StrategyQualityGrowth && !s.isMonthEndTradeDate(plan.StrengthDate):
+			out.Notes = append(out.Notes, fmt.Sprintf(
+				"本次未自动应用：质量成长只在月末调仓日执行（这次是 %d，最近一个调仓日 %s）。",
+				plan.StrengthDate, nextRebalanceDate(plan.StrengthDate)))
+		case !plan.DataOK:
+			out.Notes = append(out.Notes, "本次未自动应用：取数不完整（行情/指数/财报有缺口），为避免误清仓先不动。")
 		}
 	}
 
