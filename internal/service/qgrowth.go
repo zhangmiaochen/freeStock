@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
@@ -879,6 +880,16 @@ func (s *PortfolioService) buildQualityGrowthPlanAt(item portfolio.Portfolio, st
 	}
 	// 资金视图：目标股数 / 金额 / 买不起 标记（失败不影响计划本身）
 	_ = s.ApplyMoneyToPlan(item.ID, res)
+	// 落档：把"当天看到的那份建议"存下来。
+	//
+	// ⚠ 以前质量成长这条路径直接 return，绕过了 savePlanSnapshots——
+	// 于是事后想核对"11-30 当天到底建议了什么"时库里什么都没有，
+	// 只能拿今天的数据重算（而复权因子/股票池/当前权益都变了，重算不是回放）。
+	if snapshotStore, snapErr := s.analyticsDB(); snapErr == nil {
+		if snapErr := s.savePlanSnapshots(snapshotStore, item, res); snapErr != nil {
+			slog.Warn("质量成长计划落档失败（不影响建议本身）", "portfolio", item.ID, "err", snapErr)
+		}
+	}
 	return res, nil
 }
 
