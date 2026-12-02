@@ -682,6 +682,30 @@ func (s *PortfolioService) buildQualityGrowthPlan(item portfolio.Portfolio, stor
 
 // buildQualityGrowthPlanAt 是指定日期的版本（测试用：验证与回测同一天的结论一致）。
 func (s *PortfolioService) buildQualityGrowthPlanAt(item portfolio.Portfolio, store *portfolio.Store, latest int) (*PlanResult, error) {
+	return s.buildQualityGrowthPlanAtMode(item, store, latest, false)
+}
+
+// TargetListAt 按指定日期算出"目标名单"，**不受月末窗口限制**。
+//
+// 用途：判断"现在到底该持有什么"。月末窗口那套是给执行用的（方案 A），
+// 但用户在月中问"我该不该清"时，需要看的是目标名单本身。
+func (s *PortfolioService) TargetListAt(portfolioID string, date int) (*PlanResult, error) {
+	store, err := s.db()
+	if err != nil {
+		return nil, err
+	}
+	item, err := store.Get(portfolioID)
+	if err != nil {
+		return nil, err
+	}
+	if item.StrategyID != portfolio.StrategyQualityGrowth {
+		return nil, fmt.Errorf("目标名单预览只支持质量成长策略，当前是 %s", item.StrategyLabel)
+	}
+	return s.buildQualityGrowthPlanAtMode(item, store, date, true)
+}
+
+// buildQualityGrowthPlanAtMode 是带"忽略月末窗口"开关的实现。
+func (s *PortfolioService) buildQualityGrowthPlanAtMode(item portfolio.Portfolio, store *portfolio.Store, latest int, ignoreWindow bool) (*PlanResult, error) {
 	cfg := qgrowth.DefaultConfig()
 
 	// 实盘也用"可负担过滤"：用当前权益（现金 + 持仓市值）判断一手买不买得起，
@@ -826,7 +850,7 @@ func (s *PortfolioService) buildQualityGrowthPlanAt(item portfolio.Portfolio, st
 	// 方案 A：只在月末调仓窗口展示本次目标；其余日子只显示持仓，
 	// 不再展示"每天重算一次"的临时名单，保证"看到的 = 月末执行的"。
 	candidates := rows
-	if !isRebalanceWindowDate(latest) {
+	if !ignoreWindow && !isRebalanceWindowDate(latest) {
 		keepRows := make([]score.RotationRow, 0, len(positions))
 		for _, p := range positions {
 			cur := curLayers(p)

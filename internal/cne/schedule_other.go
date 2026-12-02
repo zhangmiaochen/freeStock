@@ -38,9 +38,13 @@ type TaskInfo struct {
 	ConfiguredTime string `json:"configuredTime,omitempty"`
 	Status         string `json:"status"`
 	LastResult     string `json:"lastResult"`
-	LastRun        string `json:"lastRun"`
-	Command        string `json:"command"`
-	Enabled        bool   `json:"enabled"`
+	// LastResultHint 在非 Windows 上恒为空：进程内调度器不产生 schtasks 返回码。
+	LastResultHint string `json:"lastResultHint,omitempty"`
+	// WrapperExists 在非 Windows 上恒为 false：没有包装脚本。
+	WrapperExists bool   `json:"wrapperExists"`
+	LastRun       string `json:"lastRun"`
+	Command       string `json:"command"`
+	Enabled       bool   `json:"enabled"`
 	// ScheduledState 是原始的 "Scheduled Task State" 字段（保持字段兼容）
 	ScheduledState string `json:"scheduledState"`
 	// StartWhenAvailable 表示"错过计划时间后是否补跑"。

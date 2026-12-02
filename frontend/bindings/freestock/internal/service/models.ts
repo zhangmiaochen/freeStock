@@ -4130,6 +4130,82 @@ export class PinyinInfo {
 }
 
 /**
+ * PlanReplay 是"某一天真的落档下来的那份建议"。
+ * 
+ * 与 BuildPlan 的区别：BuildPlan 是**现在重算**（会掺今天的复权因子、
+ * 股票池、当前权益），Replay 读的是当天写进 rotation_signal 的原样数据 ——
+ * 事后核对"那天到底建议了什么"只能用它。
+ */
+export class PlanReplay {
+    "portfolioId": string;
+    "tradeDate": number;
+    "found": boolean;
+    "strategyId": string;
+    "strategyLabel": string;
+
+    /**
+     * Summary 是当天落档的动作统计（来自 score snapshot），方便一眼看出全清/全保
+     */
+    "summary"?: string;
+
+    /**
+     * PortfolioScore / HealthLabel / CandidateCount 也来自当天的评分快照
+     */
+    "portfolioScore"?: number;
+    "healthLabel"?: string;
+    "candidateCount"?: number;
+    "clearCount"?: number;
+    "addCount"?: number;
+    "keepCount"?: number;
+    "rows": score$0.RotationRow[];
+    "candidates": score$0.Row[];
+    "message"?: string;
+
+    /** Creates a new PlanReplay instance. */
+    constructor($$source: Partial<PlanReplay> = {}) {
+        if (!("portfolioId" in $$source)) {
+            this["portfolioId"] = "";
+        }
+        if (!("tradeDate" in $$source)) {
+            this["tradeDate"] = 0;
+        }
+        if (!("found" in $$source)) {
+            this["found"] = false;
+        }
+        if (!("strategyId" in $$source)) {
+            this["strategyId"] = "";
+        }
+        if (!("strategyLabel" in $$source)) {
+            this["strategyLabel"] = "";
+        }
+        if (!("rows" in $$source)) {
+            this["rows"] = [];
+        }
+        if (!("candidates" in $$source)) {
+            this["candidates"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new PlanReplay instance from a string or object.
+     */
+    static createFrom($$source: any = {}): PlanReplay {
+        const $$createField12_0 = $$createType9;
+        const $$createField13_0 = $$createType7;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("rows" in $$parsedSource) {
+            $$parsedSource["rows"] = $$createField12_0($$parsedSource["rows"]);
+        }
+        if ("candidates" in $$parsedSource) {
+            $$parsedSource["candidates"] = $$createField13_0($$parsedSource["candidates"]);
+        }
+        return new PlanReplay($$parsedSource as Partial<PlanReplay>);
+    }
+}
+
+/**
  * PlanResult 是一次调仓建议。
  */
 export class PlanResult {

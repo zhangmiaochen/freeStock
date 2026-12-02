@@ -256,6 +256,100 @@ func (s *Store) LoadScoreSnapshots(portfolioID string, limit int) ([]ScoreSnapsh
 	return out, rows.Err()
 }
 
+// LoadRotationSignals 读回某组合某一天落档的调仓信号（历史回放用）。
+//
+// 与"重算"的区别：这里读的是**当天真的写下来的行**，不掺任何今天的数据。
+func (s *Store) LoadRotationSignals(portfolioID, tradeDate string) ([]RotationSignalRow, error) {
+	rows, err := s.db.Query(`
+		SELECT portfolio_id, trade_date, strategy_id, strategy_label,
+		       portfolio_type, portfolio_type_label, execution_mode, execution_mode_label,
+		       requires_confirmation, is_executable, ts_code, name, action,
+		       score, score_gap, rank_no, candidate_ts_code, candidate_name, candidate_score,
+		       expected_improvement, reason, source_type, current_layers, target_layers,
+		       layers_delta
+		FROM rotation_signal
+		WHERE portfolio_id=? AND trade_date=?
+		ORDER BY rank_no, ts_code`, portfolioID, tradeDate)
+	if err != nil {
+		return nil, fmt.Errorf("读取调仓信号失败：%w", err)
+	}
+	defer rows.Close()
+	var out []RotationSignalRow
+	for rows.Next() {
+		var row RotationSignalRow
+		var requireConfirm, executable int
+		if err := rows.Scan(
+			&row.PortfolioID, &row.TradeDate, &row.StrategyID, &row.StrategyLabel,
+			&row.PortfolioType, &row.PortfolioTypeLabel, &row.ExecutionMode, &row.ExecutionModeLabel,
+			&requireConfirm, &executable, &row.Code, &row.Name, &row.Action,
+			&row.Score, &row.ScoreGap, &row.RankNo, &row.CandidateCode, &row.CandidateName,
+			&row.CandidateScore, &row.ExpectedImprovement, &row.Reason, &row.SourceType,
+			&row.CurrentLayers, &row.TargetLayers, &row.LayersDelta,
+		); err != nil {
+			return nil, fmt.Errorf("扫描调仓信号失败：%w", err)
+		}
+		row.RequiresConfirm = requireConfirm != 0
+		row.IsExecutable = executable != 0
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+// LoadCandidateSnapshots 读回某组合某一天的候选池留档（历史回放用）。
+func (s *Store) LoadCandidateSnapshots(portfolioID, tradeDate string) ([]CandidateSnapshot, error) {
+	rows, err := s.db.Query(`
+		SELECT portfolio_id, trade_date, strategy_id, strategy_label,
+		       portfolio_type, portfolio_type_label, candidate_rank, ts_code, name,
+		       industry, market, market_state, market_state_label,
+		       total_score, close_price, relative_strength_20d, drawdown_from_high_120
+		FROM portfolio_candidate_snapshot
+		WHERE portfolio_id=? AND trade_date=?
+		ORDER BY candidate_rank`, portfolioID, tradeDate)
+	if err != nil {
+		return nil, fmt.Errorf("读取候选快照失败：%w", err)
+	}
+	defer rows.Close()
+	var out []CandidateSnapshot
+	for rows.Next() {
+		var row CandidateSnapshot
+		if err := rows.Scan(
+			&row.PortfolioID, &row.TradeDate, &row.StrategyID, &row.StrategyLabel,
+			&row.PortfolioType, &row.PortfolioTypeLabel, &row.CandidateRank, &row.Code, &row.Name,
+			&row.Industry, &row.Market, &row.MarketState, &row.MarketStateLabel,
+			&row.TotalScore, &row.ClosePrice, &row.RelativeStrength20D, &row.DrawdownFromHigh120,
+		); err != nil {
+			return nil, fmt.Errorf("扫描候选快照失败：%w", err)
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+// SnapshotDates 返回该组合已落档的交易日（倒序），供"历史回放"选日期。
+func (s *Store) SnapshotDates(portfolioID string, limit int) ([]string, error) {
+	query := `SELECT DISTINCT trade_date FROM portfolio_score_snapshot
+	          WHERE portfolio_id=? ORDER BY trade_date DESC`
+	args := []any{portfolioID}
+	if limit > 0 {
+		query += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("读取快照日期失败：%w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var date string
+		if err := rows.Scan(&date); err != nil {
+			return nil, err
+		}
+		out = append(out, date)
+	}
+	return out, rows.Err()
+}
+
 func boolToInt(v bool) int {
 	if v {
 		return 1

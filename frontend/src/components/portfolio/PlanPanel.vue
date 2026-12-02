@@ -16,7 +16,7 @@ import { ChartCandlestick, CircleAlert, Info } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { api, errorMessage } from "@/lib/backend";
-import type { PlanResult, RotationRow, ScoreRow } from "@/lib/backend";
+import type { PlanReplay, PlanResult, RotationRow, ScoreRow } from "@/lib/backend";
 import { trendClass } from "@/lib/format";
 
 const props = defineProps<{ plan: PlanResult }>();
@@ -166,6 +166,80 @@ const canComplement = computed(() => {
   return (plan.holdings?.length ?? 0) > 0;
 });
 
+// ---- 历史建议回放 ----
+//
+// 月末"该不该清"这类问题，只能看**当天落档的记录**：BuildPlan 会重算，
+// 掺入今天的复权因子/股票池/权益，不能当作当天的结论。
+const replayOpen = ref(false);
+const replayLoading = ref(false);
+const replayDates = ref<number[]>([]);
+const replayDate = ref<number>(0);
+const replay = ref<PlanReplay | null>(null);
+const replayError = ref("");
+
+async function toggleReplay() {
+  replayOpen.value = !replayOpen.value;
+  if (!replayOpen.value || replayDates.value.length > 0) return;
+  replayLoading.value = true;
+  replayError.value = "";
+  try {
+    replayDates.value = await api.portfolio.replayDates(props.plan.portfolioId, 60);
+    if (replayDates.value.length > 0 && !replayDate.value) {
+      replayDate.value = replayDates.value[0];
+      await loadReplay();
+    }
+  } catch (e) {
+    replayError.value = errorMessage(e);
+  } finally {
+    replayLoading.value = false;
+  }
+}
+
+// ---- 目标名单预览（不受月末窗口限制）----
+//
+// 月中问"我该不该清仓"时，需要看的是**目标名单**本身，而不是窗口外的 keep。
+const targetPreview = ref<PlanResult | null>(null);
+const targetLoading = ref(false);
+
+function todayText(): number {
+  const now = new Date();
+  const mm = String(now.getMonth() + 1).padStart(2, "0");
+  const dd = String(now.getDate()).padStart(2, "0");
+  return Number(`${now.getFullYear()}${mm}${dd}`);
+}
+
+async function loadTargetPreview() {
+  if (targetLoading.value) return;
+  targetLoading.value = true;
+  complementMessage.value = "";
+  try {
+    targetPreview.value = await api.portfolio.targetListAt(
+      props.plan.portfolioId,
+      todayText(),
+    );
+  } catch (e) {
+    complementMessage.value = errorMessage(e);
+  } finally {
+    targetLoading.value = false;
+  }
+}
+async function loadReplay() {
+  if (!replayDate.value) return;
+  replayLoading.value = true;
+  replayError.value = "";
+  try {
+    replay.value = await api.portfolio.replayPlanAt(props.plan.portfolioId, replayDate.value);
+  } catch (e) {
+    replayError.value = errorMessage(e);
+  } finally {
+    replayLoading.value = false;
+  }
+}
+
+function replayDateText(date: number) {
+  const s = String(date);
+  return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+}
 async function loadComplementPreview() {
   if (previewingComplement.value) return;
   previewingComplement.value = true;
@@ -285,6 +359,9 @@ function fmtSigned(value: number | undefined, digits = 2): string {
           <Button size="xs" variant="outline" :disabled="previewingComplement" @click="loadComplementPreview">
             {{ previewingComplement ? "重算中…" : `按 ${prevDateText} 重算并预览` }}
           </Button>
+          <Button size="xs" variant="ghost" :disabled="targetLoading" @click="loadTargetPreview">
+            {{ targetLoading ? "计算中…" : "看今天的目标名单（不受月末窗口限制）" }}
+          </Button>
         </div>
         <!-- 预览：先看清"按那天的数据"到底要做什么，再决定应用 -->
         <div v-if="complementPreview" class="mt-2 space-y-1.5">
@@ -319,9 +396,94 @@ function fmtSigned(value: number | undefined, digits = 2): string {
           </div>
         </div>
 
+        <!-- 今日目标名单：判断"现在该持有什么" -->
+        <div v-if="targetPreview" class="mt-2 space-y-1.5">
+          <p class="text-muted-foreground">
+            按今天的数据算出的目标名单：{{ targetPreview.plan?.rows?.length ?? 0 }} 条动作
+            <span v-if="!(targetPreview.plan?.rows?.length)">（目标为空 → 按策略应持币）</span>
+            <span v-else>（不是"该清仓"，请按下面的动作看）</span>
+          </p>
+          <div v-if="(targetPreview.plan?.rows?.length ?? 0) > 0" class="max-h-40 overflow-auto rounded border">
+            <table class="w-full text-[11px]">
+              <thead class="bg-muted/40 text-muted-foreground">
+                <tr><th class="px-2 py-1 text-left">动作</th><th class="px-2 py-1 text-left">代码</th><th class="px-2 py-1 text-left">名称</th><th class="px-2 py-1 text-right">层数</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in targetPreview.plan?.rows ?? []" :key="row.tsCode" class="border-t">
+                  <td class="px-2 py-0.5">{{ row.actionLabel || row.action }}</td>
+                  <td class="px-2 py-0.5 font-mono">{{ row.tsCode }}</td>
+                  <td class="px-2 py-0.5">{{ row.name }}</td>
+                  <td class="px-2 py-0.5 text-right">{{ row.currentLayers }} → {{ row.targetLayers }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <Button size="xs" variant="ghost" @click="targetPreview = null">收起</Button>
+        </div>
         <p v-if="complementMessage" class="text-muted-foreground mt-1">{{ complementMessage }}</p>
       </div>
 
+      <!-- 历史建议回放：读当天落档的记录，不重算 -->
+      <div class="border-b">
+        <button
+          type="button"
+          class="text-muted-foreground hover:text-foreground flex w-full items-center gap-1.5 px-3 py-2 text-[11px]"
+          @click="toggleReplay"
+        >
+          <Info class="size-3" />
+          历史建议回放（读当天落档，不重算）
+          <span class="ml-auto">{{ replayOpen ? "收起" : "展开" }}</span>
+        </button>
+        <div v-if="replayOpen" class="space-y-2 px-3 pb-2 text-[11px]">
+          <div class="flex flex-wrap items-center gap-2">
+            <select
+              v-if="replayDates.length"
+              v-model.number="replayDate"
+              class="bg-background h-7 rounded border px-2"
+              @change="loadReplay"
+            >
+              <option v-for="d in replayDates" :key="d" :value="d">{{ replayDateText(d) }}</option>
+            </select>
+            <span v-else-if="!replayLoading" class="text-muted-foreground">还没有任何落档记录</span>
+            <span v-if="replayLoading" class="text-muted-foreground">读取中…</span>
+          </div>
+          <p v-if="replayError" class="text-destructive">{{ replayError }}</p>
+          <template v-if="replay">
+            <p class="text-muted-foreground">
+              {{ replayDateText(replay.tradeDate) }}
+              <span v-if="replay.strategyLabel"> · {{ replay.strategyLabel }}</span>
+              <span v-if="replay.found">
+                · 动作 {{ replay.rows.length }} 条（清仓 {{ replay.clearCount }} · 买入
+                {{ replay.addCount }} · 持有 {{ replay.keepCount }}）
+                <span v-if="replay.healthLabel"> · 健康度 {{ replay.healthLabel }}</span>
+              </span>
+            </p>
+            <p v-if="replay.message" class="text-muted-foreground">{{ replay.message }}</p>
+            <div v-if="replay.rows.length" class="max-h-48 overflow-auto rounded border">
+              <table class="w-full text-[11px]">
+                <thead class="bg-muted/40 text-muted-foreground">
+                  <tr>
+                    <th class="px-2 py-1 text-left">动作</th>
+                    <th class="px-2 py-1 text-left">代码</th>
+                    <th class="px-2 py-1 text-left">名称</th>
+                    <th class="px-2 py-1 text-right">层数</th>
+                    <th class="px-2 py-1 text-left">原因</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="row in replay.rows" :key="row.tsCode" class="border-t">
+                    <td class="px-2 py-0.5">{{ row.actionLabel || row.action }}</td>
+                    <td class="px-2 py-0.5 font-mono">{{ row.tsCode }}</td>
+                    <td class="px-2 py-0.5">{{ row.name }}</td>
+                    <td class="px-2 py-0.5 text-right">{{ row.currentLayers }} → {{ row.targetLayers }}</td>
+                    <td class="text-muted-foreground px-2 py-0.5">{{ row.reason }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </template>
+        </div>
+      </div>
       <!-- 仓位变化汇总：不用自己对照上一次的持仓 -->
       <div
         v-if="rows.length > 0"

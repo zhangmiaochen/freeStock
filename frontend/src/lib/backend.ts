@@ -78,6 +78,7 @@ import type {
   EmailSendResult,
   AppliedChange,
   ApplyResult,
+  PlanReplay,
   PlanResult,
   RefreshResult,
   StrengthSummary,
@@ -226,6 +227,7 @@ export type {
   AppliedChange,
   ApplyResult,
   MarketState,
+  PlanReplay,
   PlanResult,
   Portfolio,
   PortfolioDetail,
@@ -648,6 +650,15 @@ export const api = {
     /** 一键应用建议（手动组合会被拒绝） */
     applyRotation: (portfolioID: string) =>
       PortfolioService.ApplyRotation(portfolioID) as Promise<ApplyResult>,
+    /** 历史回放：读某天**落档**的调仓建议（不重算，不掺今天的数据） */
+    replayPlanAt: (portfolioID: string, date: number) =>
+      PortfolioService.ReplayPlanAt(portfolioID, date) as Promise<PlanReplay>,
+    /** 该组合有落档记录的交易日（倒序） */
+    replayDates: (portfolioID: string, limit = 60) =>
+      PortfolioService.ReplayDates(portfolioID, limit) as Promise<number[]>,
+    /** 按指定日期算目标名单，**不受月末窗口限制**（判断"现在该持有什么"用） */
+    targetListAt: (portfolioID: string, date: number) =>
+      PortfolioService.TargetListAt(portfolioID, date) as Promise<PlanResult>,
     /** 补做前预览：按指定日期重算建议（只读，不写库） */
     previewRotationAt: (portfolioID: string, date: number) =>
       PortfolioService.PreviewRotationAt(portfolioID, date) as Promise<PlanResult>,

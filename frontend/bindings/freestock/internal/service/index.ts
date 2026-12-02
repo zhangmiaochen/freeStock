@@ -68,6 +68,7 @@ export {
     MoneyView,
     PhaseTiming,
     PinyinInfo,
+    PlanReplay,
     PlanResult,
     PortfolioOption,
     PortfolioOptions,

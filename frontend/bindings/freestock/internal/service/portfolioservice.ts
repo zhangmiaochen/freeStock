@@ -531,6 +531,24 @@ export function RefreshStrengthAll(limit: number, force: boolean): $CancellableP
 }
 
 /**
+ * ReplayDates 返回有落档的交易日列表（倒序，最多 limit 天）。
+ */
+export function ReplayDates(portfolioID: string, limit: number): $CancellablePromise<number[]> {
+    return $Call.ByID(3249093568, portfolioID, limit).then(($result: any) => {
+        return $$createType51($result);
+    });
+}
+
+/**
+ * ReplayPlanAt 读回某组合某一天落档的调仓建议（**不重算**）。
+ */
+export function ReplayPlanAt(portfolioID: string, date: number): $CancellablePromise<$models.PlanReplay | null> {
+    return $Call.ByID(2067576725, portfolioID, date).then(($result: any) => {
+        return $$createType53($result);
+    });
+}
+
+/**
  * ResumeInterruptedMigration 在启动时接着跑上次被中断的迁移。
  * 
  * 典型场景：更新容器/重启进程时迁移正在跑，状态文件停在 running。
@@ -574,7 +592,7 @@ export function SaveEmailPrefs($in: config$0.EmailPrefs): $CancellablePromise<$m
  */
 export function SendDailyEmailNow(): $CancellablePromise<$models.EmailSendResult | null> {
     return $Call.ByID(1382444147).then(($result: any) => {
-        return $$createType52($result);
+        return $$createType55($result);
     });
 }
 
@@ -586,7 +604,7 @@ export function SendDailyEmailNow(): $CancellablePromise<$models.EmailSendResult
  */
 export function SendTestEmail(to: string): $CancellablePromise<$models.EmailSendResult | null> {
     return $Call.ByID(1363171146, to).then(($result: any) => {
-        return $$createType52($result);
+        return $$createType55($result);
     });
 }
 
@@ -613,7 +631,19 @@ export function StartBackfill(strategyID: string, startDate: number, endDate: nu
  */
 export function SyncPortfolioMoney(portfolioID: string): $CancellablePromise<portfolio$0.Money | null> {
     return $Call.ByID(576543915, portfolioID).then(($result: any) => {
-        return $$createType54($result);
+        return $$createType57($result);
+    });
+}
+
+/**
+ * TargetListAt 按指定日期算出"目标名单"，**不受月末窗口限制**。
+ * 
+ * 用途：判断"现在到底该持有什么"。月末窗口那套是给执行用的（方案 A），
+ * 但用户在月中问"我该不该清"时，需要看的是目标名单本身。
+ */
+export function TargetListAt(portfolioID: string, date: number): $CancellablePromise<$models.PlanResult | null> {
+    return $Call.ByID(13863696, portfolioID, date).then(($result: any) => {
+        return $$createType6($result);
     });
 }
 
@@ -678,7 +708,10 @@ const $$createType47 = $models.RefreshResult.createFrom;
 const $$createType48 = $Create.Nullable($$createType47);
 const $$createType49 = $models.RefreshAllResult.createFrom;
 const $$createType50 = $Create.Nullable($$createType49);
-const $$createType51 = $models.EmailSendResult.createFrom;
-const $$createType52 = $Create.Nullable($$createType51);
-const $$createType53 = portfolio$0.Money.createFrom;
-const $$createType54 = $Create.Nullable($$createType53);
+const $$createType51 = $Create.Array($Create.Any);
+const $$createType52 = $models.PlanReplay.createFrom;
+const $$createType53 = $Create.Nullable($$createType52);
+const $$createType54 = $models.EmailSendResult.createFrom;
+const $$createType55 = $Create.Nullable($$createType54);
+const $$createType56 = portfolio$0.Money.createFrom;
+const $$createType57 = $Create.Nullable($$createType56);
