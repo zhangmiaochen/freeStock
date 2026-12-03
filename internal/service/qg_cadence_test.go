@@ -36,6 +36,8 @@ type cadenceVariant struct {
 	fillToFull bool
 	// eventRefill：止损卖出后**立即**用当天候选重算并补位（不等月末）
 	eventRefill bool
+	// refillGate 决定补位是否出手：always / bullOnly / bullScore
+	refillGate string
 }
 
 func (v cadenceVariant) String() string {
@@ -102,8 +104,9 @@ func TestQGCadence(t *testing.T) {
 	variants := []cadenceVariant{
 		{name: "monthly(基线)", refresh: "monthly"},
 		{name: "每日SL10", refresh: "monthly", stopLos: 10},
-		{name: "每日SL10+事件补给", refresh: "monthly", stopLos: 10, eventRefill: true},
-		{name: "每日SL10+事件补给+补仓", refresh: "monthly", stopLos: 10, eventRefill: true, fillToFull: true},
+		{name: "每日SL10+补位(总是)", refresh: "monthly", stopLos: 10, eventRefill: true, refillGate: "always"},
+		{name: "每日SL10+补位(牛市)", refresh: "monthly", stopLos: 10, eventRefill: true, refillGate: "bullOnly"},
+		{name: "每日SL10+补位(牛市+分数)", refresh: "monthly", stopLos: 10, eventRefill: true, refillGate: "bullScore"},
 	}
 
 	for _, win := range windows {
@@ -237,7 +240,7 @@ func cadencePlanBuilder(
 			return plan
 		}
 		// 事件驱动补位：止损后**当天**就用当天候选重算目标，把空出来的仓位补上。
-		if v.eventRefill {
+		if v.eventRefill && refillAllowed(v.refillGate, day, bench, benchMA) {
 			next := qGrowthTargets(day.Rows, cfg, lastExpo)
 			if v.fillToFull {
 				next = fillTargets(next, lastExpo)
@@ -359,4 +362,28 @@ func fillTargets(target map[string]int, expo float64) map[string]int {
 		sum += added
 	}
 	return out
+}
+
+// refillAllowed 判断"卖出后要不要立刻补位"：不看未来，只看当天已知的状态。
+//
+//	bullOnly  ：指数在 MA200 之上（熊市里宁可拿现金）
+//	bullScore ：再要求当天最高分 ≥ 70（没有足够好的标的就空着）
+func refillAllowed(gate string, day backtest.StrengthDay, bench, benchMA map[string]float64) bool {
+	switch gate {
+	case "always", "":
+		return true
+	case "bullOnly", "bullScore":
+		close, ok := bench[day.Date]
+		if !ok || benchMA[day.Date] <= 0 || close < benchMA[day.Date] {
+			return false
+		}
+		if gate == "bullScore" {
+			if len(day.Rows) == 0 || day.Rows[0].TotalScore < 70 {
+				return false
+			}
+		}
+		return true
+	default:
+		return true
+	}
 }
