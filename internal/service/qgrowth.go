@@ -147,9 +147,16 @@ func (s *PortfolioService) loadQGrowthBars(codes []string, start, end int) (map[
 			return nil, fmt.Errorf("批量读取日线失败：%w", err)
 		}
 		lp, _ := provider.(*lakeProvider)
-		out := make(map[string][]qgBar, len(all))
+		// ⚠ 只取调用方要的代码。批量缓存里是**整个市场**（含科创板/北交所），
+		// 而组合可能只允许主板+创业板 —— 之前直接遍历 all 会把这些代码放进来，
+		// 候选池变大、成交变多、回测结果随之改变（实测 470→591 笔）。
+		wanted := make(map[string]bool, len(codes))
+		for _, code := range codes {
+			wanted[code] = true
+		}
+		out := make(map[string][]qgBar, len(codes))
 		for code, bars := range all {
-			if len(bars) == 0 {
+			if len(bars) == 0 || !wanted[code] {
 				continue
 			}
 			if lp != nil {
