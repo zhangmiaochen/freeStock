@@ -10,7 +10,10 @@ package qgrowth
 
 import (
 	"math"
+	"os"
 	"sort"
+	"strconv"
+	"strings"
 )
 
 // Config 是策略参数（冻结值，见开发说明第 2 节）。
@@ -233,4 +236,86 @@ func WeightsFor(scores []float64, cap float64) []float64 {
 		w[i] = math.Round(w[i]*1e6) / 1e6
 	}
 	return w
+}
+
+// ConfigFromEnv 在 DefaultConfig 基础上按环境变量覆盖关键参数。
+//
+// 只给**回测/研究**用：实盘计划仍走 DefaultConfig，避免改一个环境变量
+// 就悄悄改变了真实建议。跑完回测请把参数记在结论里（回测结果会打印）。
+//
+//	FREESTOCK_QG_N               持仓只数           (1..30)
+//	FREESTOCK_QG_TREND_MA        趋势均线           (50..400)
+//	FREESTOCK_QG_PULLBACK_HI     回撤上界（%）       (-30..0)
+//	FREESTOCK_QG_PULLBACK_LO     回撤下界（%）       (-60..0)
+//	FREESTOCK_QG_MIN_ROE         ROE 下限（%）       (0..50)
+//	FREESTOCK_QG_MIN_GROSS       毛利率下限（%）      (0..90)
+//	FREESTOCK_QG_MAX_DEBT        负债率上限（%）      (0..100)
+//	FREESTOCK_QG_MIN_OCF         现金流/净利下限     (0..3)
+//	FREESTOCK_QG_MIN_AMOUNT20    20 日均额下限（元）  (0..1e10)
+//	FREESTOCK_QG_MAX_WEIGHT      单票上限（0-1）      (0.02..1)
+//	FREESTOCK_QG_BEAR_EXPO       熊市仓位系数        (0..1)
+//	FREESTOCK_QG_BAND            免打扰带（0-1）      (0..0.1)
+func ConfigFromEnv() Config {
+	c := DefaultConfig()
+	c.N = envInt("FREESTOCK_QG_N", c.N, 1, 30)
+	c.TrendMA = envInt("FREESTOCK_QG_TREND_MA", c.TrendMA, 50, 400)
+	c.PullbackHi = envFloat("FREESTOCK_QG_PULLBACK_HI", c.PullbackHi, -30, 0)
+	c.PullbackLo = envFloat("FREESTOCK_QG_PULLBACK_LO", c.PullbackLo, -60, 0)
+	if c.PullbackLo > c.PullbackHi {
+		c.PullbackLo = c.PullbackHi
+	}
+	c.MinROE = envFloat("FREESTOCK_QG_MIN_ROE", c.MinROE, 0, 50)
+	c.MinGross = envFloat("FREESTOCK_QG_MIN_GROSS", c.MinGross, 0, 90)
+	c.MaxDebt = envFloat("FREESTOCK_QG_MAX_DEBT", c.MaxDebt, 0, 100)
+	c.MinOCF = envFloat("FREESTOCK_QG_MIN_OCF", c.MinOCF, 0, 3)
+	c.MinAmount20 = envFloat("FREESTOCK_QG_MIN_AMOUNT20", c.MinAmount20, 0, 1e10)
+	c.MaxWeight = envFloat("FREESTOCK_QG_MAX_WEIGHT", c.MaxWeight, 0.02, 1)
+	c.BearExposure = envFloat("FREESTOCK_QG_BEAR_EXPO", c.BearExposure, 0, 1)
+	c.Band = envFloat("FREESTOCK_QG_BAND", c.Band, 0, 0.1)
+	return c
+}
+
+// Describe 返回一行参数摘要（写进回测结果，避免"不知道跑的是哪组参数"）。
+func (c Config) Describe() string {
+	return strings.Join([]string{
+		"N=" + strconv.Itoa(c.N),
+		"MA" + strconv.Itoa(c.TrendMA),
+		"pullback=" + trimFloat(c.PullbackLo) + ".." + trimFloat(c.PullbackHi) + "%",
+		"ROE>=" + trimFloat(c.MinROE),
+		"gross>=" + trimFloat(c.MinGross),
+		"debt<=" + trimFloat(c.MaxDebt),
+		"ocf>=" + trimFloat(c.MinOCF),
+		"amount20>=" + strconv.FormatFloat(c.MinAmount20/1e6, 'f', 0, 64) + "M",
+		"maxW=" + trimFloat(c.MaxWeight),
+		"bearExpo=" + trimFloat(c.BearExposure),
+		"band=" + trimFloat(c.Band),
+	}, " ")
+}
+
+func trimFloat(v float64) string {
+	return strconv.FormatFloat(v, 'f', -1, 64)
+}
+
+func envInt(name string, fallback, min, max int) int {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < min || v > max {
+		return fallback
+	}
+	return v
+}
+
+func envFloat(name string, fallback, min, max float64) float64 {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(v) || v < min || v > max {
+		return fallback
+	}
+	return v
 }

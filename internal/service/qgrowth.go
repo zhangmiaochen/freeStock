@@ -1096,7 +1096,8 @@ func benchmarkMA200(benchmark map[string]float64) map[string]float64 {
 func (s *PortfolioService) createQualityGrowthBacktest(
 	req BacktestRequest, item portfolio.Portfolio,
 ) (*BacktestRunResult, error) {
-	cfg := qgrowth.DefaultConfig()
+	// 研究用：允许用 FREESTOCK_QG_* 覆盖参数（实盘计划不受影响）。
+	cfg := qgrowth.ConfigFromEnv()
 	initialCapital := req.InitialCapital
 	if initialCapital < 1 {
 		initialCapital = 100000
@@ -1144,6 +1145,7 @@ func (s *PortfolioService) createQualityGrowthBacktest(
 	metrics.Extra = map[string]any{
 		"qualityGrowth": map[string]any{
 			"config":      cfg,
+			"configLine":  cfg.Describe(),
 			"boardScope":  "全部 A 股（主板+创业板+科创板）",
 			"totalLayers": 100,
 		},
