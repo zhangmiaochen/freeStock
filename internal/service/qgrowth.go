@@ -336,10 +336,10 @@ func latestFundamental(list []qgFund, date int) (qgrowth.Fundamental, bool) {
 // 否则主板+创业板的组合会选出科创板股票。
 func (s *PortfolioService) buildQGrowthDays(
 	start, end int, cfg qgrowth.Config, markets []string,
-) ([]backtest.StrengthDay, []backtest.PriceBar, map[string]float64, error) {
+) ([]backtest.StrengthDay, []backtest.PriceBar, map[string]float64, int, error) {
 	universe, err := s.stock.GetStockUniverse(false)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, 0, err
 	}
 	codes := make([]string, 0, len(universe.Stocks))
 	names := make(map[string]string, len(universe.Stocks))
@@ -355,11 +355,11 @@ func (s *PortfolioService) buildQGrowthDays(
 	}
 	barsByCode, err := s.loadQGrowthBars(codes, shiftBack(start, 400), end)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, 0, err
 	}
 	funds, err := s.loadQGrowthFundamentals(start/10000-2, end/10000)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, 0, err
 	}
 	// 上市日期：用数据湖 instruments 的 list_date（日历日近似 250 个交易日 = 365 天）
 	listDate := map[string]int64{}
@@ -545,7 +545,9 @@ func (s *PortfolioService) buildQGrowthDays(
 			benchmark[strconv.Itoa(int(date))] = close
 		}
 	}
-	return days, priceBars, benchmark, nil
+	// 返回 coverage：有日线的代码数。dataOK 用它判断"取数是否齐全"，
+	// 不能用 priceBars 的行数 —— 优化后 priceBars 只含候选代码，行数会随候选多少变化。
+	return days, priceBars, benchmark, len(barsByCode), nil
 }
 
 // boardOfCode 按代码前缀判断板块。
@@ -792,7 +794,7 @@ func (s *PortfolioService) buildQualityGrowthPlanAtMode(item portfolio.Portfolio
 		}
 	}
 
-	days, priceBars, benchmark, err := s.buildQGrowthDays(latest, latest, cfg, scopeOfPortfolio(item))
+	days, priceBars, benchmark, coverage, err := s.buildQGrowthDays(latest, latest, cfg, scopeOfPortfolio(item))
 	if err != nil {
 		return nil, fmt.Errorf("质量成长取数失败：%w", err)
 	}
@@ -941,7 +943,7 @@ func (s *PortfolioService) buildQualityGrowthPlanAtMode(item portfolio.Portfolio
 
 	// 取数是否真的齐了：行情覆盖 + 指数都有，才算"候选为空是真实结论"。
 	// 两者任一缺失时，绝不能让"空名单"变成清仓理由。
-	dataOK := len(priceBars) >= 500 && len(benchmark) > 0 && len(days) > 0
+	dataOK := coverage >= 500 && len(benchmark) > 0 && len(days) > 0
 
 	res := &PlanResult{
 		PortfolioID:       item.ID,
@@ -1173,7 +1175,7 @@ func (s *PortfolioService) createQualityGrowthBacktest(
 		cfg.Capital = initialCapital
 		cfg.LotSize = 100
 	}
-	days, bars, benchmark, err := s.buildQGrowthDays(req.StartDate, req.EndDate, cfg, scopeOfPortfolio(item))
+	days, bars, benchmark, _, err := s.buildQGrowthDays(req.StartDate, req.EndDate, cfg, scopeOfPortfolio(item))
 	if err != nil {
 		return nil, fmt.Errorf("质量成长回测取数失败：%w", err)
 	}

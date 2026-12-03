@@ -105,7 +105,7 @@ func TestQualityGrowthPlanReal(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := qgrowth.DefaultConfig()
-	days, _, bench, err := svc.buildQGrowthDays(rebalanceDate, rebalanceDate, cfg, scopeOfPortfolio(item))
+	days, _, bench, _, err := svc.buildQGrowthDays(rebalanceDate, rebalanceDate, cfg, scopeOfPortfolio(item))
 	if err != nil || len(days) == 0 {
 		t.Fatalf("回测侧组装失败：%v", err)
 	}

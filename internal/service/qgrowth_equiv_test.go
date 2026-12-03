@@ -89,7 +89,7 @@ func TestQGrowthPriceCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	days, bars, _, err := svc.buildQGrowthDays(20250101, 20251231, qgrowth.DefaultConfig(), scopeOfPortfolio(item))
+	days, bars, _, _, err := svc.buildQGrowthDays(20250101, 20251231, qgrowth.DefaultConfig(), scopeOfPortfolio(item))
 	if err != nil {
 		t.Fatal(err)
 	}
