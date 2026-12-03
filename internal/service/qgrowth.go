@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"freestock/internal/backtest"
+	"freestock/internal/cnlake"
 	"freestock/internal/portfolio"
 	"freestock/internal/qgrowth"
 	"freestock/internal/score"
@@ -131,6 +132,50 @@ func (s *PortfolioService) loadQGrowthBars(codes []string, start, end int) (map[
 	if provider == nil {
 		return nil, fmt.Errorf("数据源未就绪")
 	}
+
+	// ⚠ 优先走**一次全市场批量读**。
+	//
+	// 以前这里是"每只股票一次 DailyHistory"，而 DailyHistory 会顺带组装
+	// 估值/股本/前收（assembleQuotes）。回测要的是 8000 只 × 多年，
+	// 于是每只都多付一份组装成本，实测 8141 只时内存 14GB+、10 分钟都跑不完。
+	// 回测只需要 OHLC，直接拿批量缓存（一次 7 秒/季度）即可。
+	if bulk, ok := provider.(interface {
+		BulkBars(start, end int) (map[string][]cnlake.BarRow, error)
+	}); ok {
+		all, err := bulk.BulkBars(start, end)
+		if err != nil {
+			return nil, fmt.Errorf("批量读取日线失败：%w", err)
+		}
+		lp, _ := provider.(*lakeProvider)
+		out := make(map[string][]qgBar, len(all))
+		for code, bars := range all {
+			if len(bars) == 0 {
+				continue
+			}
+			if lp != nil {
+				bars = lp.adjustBars(cnlake.BareSymbol(code), bars)
+			}
+			qg := make([]qgBar, 0, len(bars))
+			for _, b := range bars {
+				date := int(b.Date())
+				if date < start || date > end || b.Close <= 0 {
+					continue
+				}
+				qg = append(qg, qgBar{date: date, open: b.Open, close: b.Close, amount: b.Amount})
+			}
+			if len(qg) > 0 {
+				out[code] = qg
+			}
+		}
+		// qgBar 已经是我们要的全部内容，批量缓存（全市场 × 全区间）留着只会
+		// 白占几个 GB —— 长区间回测里它比结果本身大一个量级。
+		if dropper, ok := provider.(interface{ DropBulk() }); ok {
+			dropper.DropBulk()
+		}
+		return out, nil
+	}
+
+	// 兜底：非数据湖 provider（stockdb）仍按逐只读
 	type job struct{ code string }
 	jobs := make(chan job)
 	var (
@@ -161,13 +206,11 @@ func (s *PortfolioService) loadQGrowthBars(codes []string, start, end int) (map[
 					}
 					bars = append(bars, qgBar{date: int(q.Date), open: q.Open, close: q.Close, amount: q.Amount})
 				}
-				if len(bars) == 0 {
-					continue
+				if len(bars) > 0 {
+					mu.Lock()
+					out[j.code] = bars
+					mu.Unlock()
 				}
-				sort.Slice(bars, func(a, b int) bool { return bars[a].date < bars[b].date })
-				mu.Lock()
-				out[j.code] = bars
-				mu.Unlock()
 			}
 		}()
 	}
@@ -349,11 +392,6 @@ func (s *PortfolioService) buildQGrowthDays(
 			if i >= 20 {
 				sum20 -= bars[i-20].amount
 			}
-			if b.date >= start && b.date <= end {
-				priceBars = append(priceBars, backtest.PriceBar{
-					Date: strconv.Itoa(b.date), Code: code, Open: b.open, Close: b.close, Name: names[code],
-				})
-			}
 			if b.date < start || b.date > end {
 				continue
 			}
@@ -395,6 +433,28 @@ func (s *PortfolioService) buildQGrowthDays(
 				byDate[b.date] = dc
 			}
 			dc.cands = append(dc.cands, cand)
+		}
+	}
+
+	// 只为"进过候选池"的代码生成价格序列。
+	//
+	// 引擎用它给持仓估值、给成交定价；持仓必然来自候选池，所以这个集合足够。
+	// 以前给**全市场 × 全区间**都生成一条 PriceBar（26 年约 3000 万条、5~6GB），
+	// 而真正被交易到的只有几百只 —— 这是长区间回测内存爆掉的主因。
+	candCodes := make(map[string]bool, 1024)
+	for date := range byDate {
+		for _, cand := range byDate[date].cands {
+			candCodes[cand.Code] = true
+		}
+	}
+	for code := range candCodes {
+		for _, b := range barsByCode[code] {
+			if b.date < start || b.date > end {
+				continue
+			}
+			priceBars = append(priceBars, backtest.PriceBar{
+				Date: strconv.Itoa(b.date), Code: code, Open: b.open, Close: b.close, Name: names[code],
+			})
 		}
 	}
 

@@ -481,6 +481,41 @@ func (p *lakeProvider) valuationFor(code string, start, end int) map[int64]cnlak
 	return out
 }
 
+// DropBulk 清空批量缓存（长区间回测用完就放，别把几十年的日线常驻内存）。
+func (p *lakeProvider) DropBulk() {
+	p.bulkMu.Lock()
+	p.bulkBars = nil
+	p.bulkFrom, p.bulkTo = 0, 0
+	p.bulkMu.Unlock()
+}
+// BulkBars 一次性把 [start,end] 的**全市场**日线灌进批量缓存，并返回只读副本。
+//
+// 为什么需要它：质量成长回测要"一次要全市场 × 长区间"，
+// 而 `DailyHistory` 是逐只走的 —— 每只都要额外组装估值/股本/前收（assembleQuotes），
+// 8141 只就会把进程撑爆（实测 14GB+、10 分钟以上）。
+// 回测只需要 OHLC，直接拿批量缓存即可，读一次约 7 秒/季度。
+func (p *lakeProvider) BulkBars(start, end int) (map[string][]cnlake.BarRow, error) {
+	if p.lake == nil {
+		return nil, fmt.Errorf("数据湖未就绪")
+	}
+	if start <= 0 || end <= 0 || start > end {
+		return nil, fmt.Errorf("日线区间无效：%d~%d", start, end)
+	}
+	if err := p.fillBulk(start, end); err != nil {
+		return nil, err
+	}
+	p.bulkMu.Lock()
+	defer p.bulkMu.Unlock()
+	out := make(map[string][]cnlake.BarRow, len(p.bulkBars))
+	for code, bars := range p.bulkBars {
+		if len(bars) == 0 {
+			continue
+		}
+		out[code] = bars
+	}
+	return out, nil
+}
+
 // bulkChunkDays 是**单次**批量读最多覆盖的交易日数（分块大小）。
 //
 // ⚠ 这里原本是 `bulkMaxDays = 700`，语义是"区间**超过就不许批量读**"。
