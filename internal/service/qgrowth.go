@@ -751,7 +751,7 @@ func (s *PortfolioService) buildQualityGrowthPlan(item portfolio.Portfolio, stor
 
 // buildQualityGrowthPlanAt 是指定日期的版本（测试用：验证与回测同一天的结论一致）。
 func (s *PortfolioService) buildQualityGrowthPlanAt(item portfolio.Portfolio, store *portfolio.Store, latest int) (*PlanResult, error) {
-	return s.buildQualityGrowthPlanAtMode(item, store, latest, false)
+	return s.buildQualityGrowthPlanAtMode(item, store, latest, false, true)
 }
 
 // TargetListAt 按指定日期算出"目标名单"，**不受月末窗口限制**。
@@ -770,11 +770,12 @@ func (s *PortfolioService) TargetListAt(portfolioID string, date int) (*PlanResu
 	if item.StrategyID != portfolio.StrategyQualityGrowth {
 		return nil, fmt.Errorf("目标名单预览只支持质量成长策略，当前是 %s", item.StrategyLabel)
 	}
-	return s.buildQualityGrowthPlanAtMode(item, store, date, true)
+	return s.buildQualityGrowthPlanAtMode(item, store, date, true, false)
 }
 
 // buildQualityGrowthPlanAtMode 是带"忽略月末窗口"开关的实现。
-func (s *PortfolioService) buildQualityGrowthPlanAtMode(item portfolio.Portfolio, store *portfolio.Store, latest int, ignoreWindow bool) (*PlanResult, error) {
+// persist=false 用于预览/目标名单：它们不应该覆盖那一天的正式落档。
+func (s *PortfolioService) buildQualityGrowthPlanAtMode(item portfolio.Portfolio, store *portfolio.Store, latest int, ignoreWindow, persist bool) (*PlanResult, error) {
 	cfg := qgrowth.DefaultConfig()
 
 	// 实盘也用"可负担过滤"：用当前权益（现金 + 持仓市值）判断一手买不买得起，
@@ -982,9 +983,11 @@ func (s *PortfolioService) buildQualityGrowthPlanAtMode(item portfolio.Portfolio
 	// ⚠ 以前质量成长这条路径直接 return，绕过了 savePlanSnapshots——
 	// 于是事后想核对"11-30 当天到底建议了什么"时库里什么都没有，
 	// 只能拿今天的数据重算（而复权因子/股票池/当前权益都变了，重算不是回放）。
-	if snapshotStore, snapErr := s.analyticsDB(); snapErr == nil {
-		if snapErr := s.savePlanSnapshots(snapshotStore, item, res); snapErr != nil {
-			slog.Warn("质量成长计划落档失败（不影响建议本身）", "portfolio", item.ID, "err", snapErr)
+	if persist {
+		if snapshotStore, snapErr := s.analyticsDB(); snapErr == nil {
+			if snapErr := s.savePlanSnapshots(snapshotStore, item, res); snapErr != nil {
+				slog.Warn("质量成长计划落档失败（不影响建议本身）", "portfolio", item.ID, "err", snapErr)
+			}
 		}
 	}
 	return res, nil
