@@ -337,6 +337,16 @@ func latestFundamental(list []qgFund, date int) (qgrowth.Fundamental, bool) {
 func (s *PortfolioService) buildQGrowthDays(
 	start, end int, cfg qgrowth.Config, markets []string,
 ) ([]backtest.StrengthDay, []backtest.PriceBar, map[string]float64, int, error) {
+	return s.buildQGrowthDaysAtCadence(start, end, cfg, markets, "monthly")
+}
+
+// 评估频率（研究用）：monthly 是产品口径，其余只在测试里用。
+//
+// weekly/biweekly/daily 会改变"多久重算一次目标名单"；
+// daily 还有一个用途：让止损规则每天都能被检查（止损需要每日评估）。
+func (s *PortfolioService) buildQGrowthDaysAtCadence(
+	start, end int, cfg qgrowth.Config, markets []string, cadence string,
+) ([]backtest.StrengthDay, []backtest.PriceBar, map[string]float64, int, error) {
 	universe, err := s.stock.GetStockUniverse(false)
 	if err != nil {
 		return nil, nil, nil, 0, err
@@ -484,14 +494,26 @@ func (s *PortfolioService) buildQGrowthDays(
 		}
 	}
 
-	dates := make([]int, 0, len(byDate))
-	for d := range byDate {
-		if isMonthEnd[d] {
-			dates = append(dates, d)
+	// 评估日集合：产品口径是"每月最后一个交易日"；
+	// 研究用的 weekly/biweekly/daily 只改变"多久重算一次名单"。
+	evalSet := isMonthEnd
+	switch cadence {
+	case "daily":
+		evalSet = make(map[int]bool, len(calendar))
+		for _, d := range calendar {
+			evalSet[d] = true
 		}
+	case "weekly":
+		evalSet = weekEndDates(calendar, 1)
+	case "biweekly":
+		evalSet = weekEndDates(calendar, 2)
 	}
-	// 没有候选的月末也要留一天（空名单 = 清仓）
-	for d := range isMonthEnd {
+	dates := make([]int, 0, len(evalSet))
+	for d := range evalSet {
+		dates = append(dates, d)
+	}
+	// 没有候选的评估日也要留一天（空名单 = 清仓）
+	for d := range evalSet {
 		if byDate[d] == nil {
 			dates = append(dates, d)
 		}
@@ -1253,4 +1275,34 @@ func dedupeRowsByCode(rows []score.Row) []score.Row {
 		out = append(out, row)
 	}
 	return out
+}
+
+// weekEndDates 返回"每 N 周最后一个交易日"的集合（研究用）。
+func weekEndDates(calendar []int, everyNWeeks int) map[int]bool {
+	out := make(map[int]bool, len(calendar)/4+8)
+	if everyNWeeks < 1 {
+		everyNWeeks = 1
+	}
+	weekIndex := 0
+	for i, d := range calendar {
+		last := i == len(calendar)-1 || isoWeek(calendar[i+1]) != isoWeek(d)
+		if !last {
+			continue
+		}
+		if weekIndex%everyNWeeks == 0 {
+			out[d] = true
+		}
+		weekIndex++
+	}
+	return out
+}
+
+// isoWeek 返回 YYYYWW（按 ISO 周）。
+func isoWeek(date int) int {
+	t, err := time.Parse("20060102", strconv.Itoa(date))
+	if err != nil {
+		return 0
+	}
+	year, week := t.ISOWeek()
+	return year*100 + week
 }
