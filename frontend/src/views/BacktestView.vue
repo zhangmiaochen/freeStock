@@ -33,6 +33,21 @@ interface BacktestRunLite {
   sharpeRatio: number;
   totalTrades: number;
   createdAt: string;
+  /** 初始资金与参数快照：不显示的话，同区间两次回测的差距会被误读成策略变化 */
+  initialCapital?: number;
+  summaryJson?: string;
+}
+
+/** 质量成长回测落档的参数（summary_json.qualityGrowth.config）。 */
+interface QGConfig {
+  n?: number;
+  minAmount20?: number;
+  pullbackHi?: number;
+  pullbackLo?: number;
+  maxWeight?: number;
+  bearExposure?: number;
+  minROE?: number;
+  trendMA?: number;
 }
 
 interface DailyLite {
@@ -75,6 +90,59 @@ const busy = ref("");
 const message = ref("");
 const error = ref("");
 const activeRunId = ref("");
+
+/** 当前查看的那次回测（列表里带着本金与参数快照） */
+const activeRun = computed(
+  () => runs.value.find((run) => run.runId === activeRunId.value) ?? null,
+);
+
+/** 金额缩写：3000 万、1.50 亿 */
+function fmtMoney(value?: number): string {
+  if (!value || value <= 0) return "—";
+  if (value >= 1e8) {
+    const yi = (value / 1e8).toFixed(2).replace(/\.?0+$/, "");
+    return `${yi} 亿`;
+  }
+  if (value >= 1e4) return `${Math.round(value / 1e4)} 万`;
+  return `${Math.round(value)}`;
+}
+
+/** 从 summary_json 里取质量成长的参数快照（非质量成长回测返回 null） */
+function qgConfigOf(run: BacktestRunLite | null): QGConfig | null {
+  if (!run?.summaryJson) return null;
+  try {
+    const parsed = JSON.parse(run.summaryJson) as {
+      qualityGrowth?: { config?: QGConfig };
+    };
+    return parsed.qualityGrowth?.config ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 一行参数摘要：本金 · 均额门槛 · 回调区间 · N · 熊市系数。
+ *
+ * 目的：同区间两次回测的差异，很可能来自本金或参数，而不是策略本身。
+ * 不显示这些数字，就只能对着 188% 和 525% 猜。
+ */
+function runParamsText(run: BacktestRunLite | null): string {
+  if (!run) return "";
+  const parts: string[] = [`本金 ${fmtMoney(run.initialCapital)}`];
+  const cfg = qgConfigOf(run);
+  if (cfg) {
+    parts.push(`均额≥${fmtMoney(cfg.minAmount20)}`);
+    if (cfg.pullbackHi != null && cfg.pullbackLo != null) {
+      parts.push(`回调 ${cfg.pullbackHi}%~${cfg.pullbackLo}%`);
+    }
+    if (cfg.n) parts.push(`N=${cfg.n}`);
+    if (cfg.maxWeight) parts.push(`单票≤${Math.round(cfg.maxWeight * 100)}%`);
+    if (cfg.bearExposure != null) parts.push(`熊市系数 ${cfg.bearExposure}`);
+  }
+  return parts.join(" · ");
+}
+
+const activeRunParams = computed(() => runParamsText(activeRun.value));
 
 const selected = computed(() => portfolios.value.find((p) => p.id === portfolioId.value));
 
@@ -491,6 +559,14 @@ async function removeSelectedRuns() {
     <Card v-if="Object.keys(metrics).length > 0">
       <CardHeader><CardTitle class="text-base">绩效指标</CardTitle></CardHeader>
       <CardContent>
+        <!-- 本次回测的本金与参数：同区间两次结果不同时，先看这里 -->
+        <p
+          v-if="activeRunParams"
+          class="text-muted-foreground mb-3 rounded-md border bg-muted/30 px-2 py-1 text-xs"
+        >
+          <span class="font-mono">{{ activeRun?.startDate }}~{{ activeRun?.endDate }}</span>
+          · {{ activeRunParams }}
+        </p>
         <div class="grid grid-cols-2 gap-4 text-sm md:grid-cols-4">
           <div><div class="text-muted-foreground">总收益</div><div class="text-lg font-semibold">{{ pct("total_return") }}</div></div>
           <div><div class="text-muted-foreground">年化收益</div><div class="text-lg font-semibold">{{ pct("annual_return") }}</div></div>
@@ -601,7 +677,7 @@ async function removeSelectedRuns() {
               <th class="py-1 w-8">
                 <input type="checkbox" :checked="allRunsSelected()" @change="toggleAllRuns" />
               </th>
-              <th class="py-1">运行</th><th>组合</th><th>策略</th><th>区间</th>
+              <th class="py-1">运行</th><th>组合</th><th>策略</th><th>区间</th><th>参数</th>
               <th class="text-right">总收益</th><th class="text-right">回撤</th>
               <th class="text-right">夏普</th><th class="text-right">笔数</th><th></th>
             </tr>
@@ -615,6 +691,9 @@ async function removeSelectedRuns() {
               <td data-label="组合" data-span="2">{{ run.portfolioName }}</td>
               <td data-label="策略" data-span="2">{{ run.strategyLabel }}</td>
               <td class="font-mono text-xs" data-label="区间" data-span="2">{{ run.startDate }}~{{ run.endDate }}</td>
+              <td class="text-muted-foreground whitespace-nowrap text-xs" data-label="参数" data-span="2">
+                {{ runParamsText(run) }}
+              </td>
               <td class="text-right" data-label="总收益">{{ run.totalReturn?.toFixed?.(2) ?? run.totalReturn }}%</td>
               <td class="text-right" data-label="回撤">{{ run.maxDrawdown?.toFixed?.(2) ?? run.maxDrawdown }}%</td>
               <td class="text-right" data-label="夏普">{{ run.sharpeRatio?.toFixed?.(2) ?? run.sharpeRatio }}</td>
