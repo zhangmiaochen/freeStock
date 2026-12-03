@@ -32,6 +32,10 @@ type cadenceVariant struct {
 	stopOnRefreshOnly bool
 	// bandPct：目标层数变化小于该值（占总层数%）时不下单，控制换手
 	bandPct float64
+	// fillToFull：候选不足导致目标层数总和 < 满仓时，把剩余额度按比例补给已选中的票
+	fillToFull bool
+	// eventRefill：止损卖出后**立即**用当天候选重算并补位（不等月末）
+	eventRefill bool
 }
 
 func (v cadenceVariant) String() string {
@@ -93,15 +97,13 @@ func TestQGCadence(t *testing.T) {
 	windows := [][3]any{
 		{"全区间 2000-2026", 20000101, 20261120},
 		{"2000-2015", 20000101, 20151231},
-		{"2005-2015", 20050101, 20151231},
-		{"2010-2020", 20100101, 20201231},
 		{"2016-2026", 20160101, 20261120},
-		{"2016-2021", 20160101, 20211231},
 	}
 	variants := []cadenceVariant{
 		{name: "monthly(基线)", refresh: "monthly"},
-		{name: "monthly+SL8@调仓", refresh: "monthly", stopLos: 8, stopOnRefreshOnly: true},
-		{name: "monthly+SL10@调仓", refresh: "monthly", stopLos: 10, stopOnRefreshOnly: true},
+		{name: "每日SL10", refresh: "monthly", stopLos: 10},
+		{name: "每日SL10+事件补给", refresh: "monthly", stopLos: 10, eventRefill: true},
+		{name: "每日SL10+事件补给+补仓", refresh: "monthly", stopLos: 10, eventRefill: true, fillToFull: true},
 	}
 
 	for _, win := range windows {
@@ -172,6 +174,7 @@ func cadencePlanBuilder(
 ) backtest.PlanBuilder {
 	targets := make(map[string]map[string]int)
 	var current map[string]int
+	lastExpo := 1.0
 	blocked := map[string]bool{}
 
 	return func(held []score.Row, day backtest.StrengthDay) score.RotationPlan {
@@ -181,8 +184,12 @@ func cadencePlanBuilder(
 				expo = cfg.BearExposure
 			}
 			targets[day.Date] = qGrowthTargets(day.Rows, cfg, expo)
+			if v.fillToFull {
+				targets[day.Date] = fillTargets(targets[day.Date], expo)
+			}
 			current = targets[day.Date]
 			blocked = map[string]bool{}
+			lastExpo = expo
 		}
 		if current == nil {
 			current = map[string]int{}
@@ -229,6 +236,20 @@ func cadencePlanBuilder(
 		if len(stopped) == 0 {
 			return plan
 		}
+		// 事件驱动补位：止损后**当天**就用当天候选重算目标，把空出来的仓位补上。
+		if v.eventRefill {
+			next := qGrowthTargets(day.Rows, cfg, lastExpo)
+			if v.fillToFull {
+				next = fillTargets(next, lastExpo)
+			}
+			for code := range stopped {
+				delete(next, code)
+				blocked[code] = true
+			}
+			current = next
+			return qGrowthPlanRows(held, day.Rows, current)
+		}
+
 		// 被止损的代码：从计划里去掉其它动作，改为清仓；并阻止下次重算前回补。
 		kept := make([]score.RotationRow, 0, len(plan.Rows))
 		for _, row := range plan.Rows {
@@ -283,4 +304,59 @@ func applyBand(plan score.RotationPlan, bandPct float64) score.RotationPlan {
 	}
 	plan.Rows = kept
 	return plan
+}
+
+// fillTargets 把"候选不足时剩下的额度"按比例补给已选中的票（补仓）。
+// 仍受单票上限约束：分到 cap 就停，剩下的继续在其它票之间分。
+func fillTargets(target map[string]int, expo float64) map[string]int {
+	if len(target) == 0 {
+		return target
+	}
+	total := int(expo*100 + 0.5)
+	sum := 0
+	for _, layers := range target {
+		sum += layers
+	}
+	if sum <= 0 || sum >= total {
+		return target
+	}
+	out := make(map[string]int, len(target))
+	for code, layers := range target {
+		out[code] = layers
+	}
+	// 迭代分配：每次把剩余额度按现有层数比例分给未封顶的票
+	for round := 0; round < 20; round++ {
+		remain := total - sum
+		if remain <= 0 {
+			break
+		}
+		open := make([]string, 0, len(out))
+		openSum := 0
+		for code, layers := range out {
+			if layers < 15 {
+				open = append(open, code)
+				openSum += layers
+			}
+		}
+		if len(open) == 0 || openSum == 0 {
+			break
+		}
+		added := 0
+		for _, code := range open {
+			add := remain * out[code] / openSum
+			if add < 1 {
+				add = 1
+			}
+			if out[code]+add > 15 {
+				add = 15 - out[code]
+			}
+			out[code] += add
+			added += add
+		}
+		if added == 0 {
+			break
+		}
+		sum += added
+	}
+	return out
 }
