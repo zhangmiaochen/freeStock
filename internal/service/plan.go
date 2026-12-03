@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"math"
@@ -409,6 +411,12 @@ type PlanResult struct {
 	// 资金口径（质量成长）：当前权益、现金
 	MoneyEquity float64 `json:"moneyEquity,omitempty"`
 	MoneyCash   float64 `json:"moneyCash,omitempty"`
+	// Fingerprint 是这份计划的**内容指纹**（代码+动作+层数）。
+	//
+	// 补做"预览 → 确认应用"之间存在时间差，中间数据可能变化（实测：预览时 8 条清仓，
+	// 22:00 应用时财报已刷新成 4 条买入 → 点了确认却买了完全不同的东西）。
+	// 应用时用它比对：指纹不一致就拒绝，要求重新预览。
+	Fingerprint string `json:"fingerprint,omitempty"`
 	// InRebalanceWindow / PrevRebalanceDate 只在质量成长策略里有意义：
 	// 前者表示"今天是否在月末调仓窗口内"，后者给出最近一个已经过去的调仓日
 	// （用于"补做"：月末那天漏了、隔天还能按那天的结论补一次）。
@@ -671,6 +679,7 @@ func (s *PortfolioService) BuildPlan(portfolioID string) (*PlanResult, error) {
 	// **原始价**（与券商一致）。这里在落档/折算之前统一换算，避免用户把
 	// 复权价当成本价 → 盈亏算成 −60%（历史上真实发生过）。
 	s.convertPlanPricesToRaw(result)
+	result.Fingerprint = planFingerprint(result.Plan.Rows)
 	// 落档失败**不影响建议本身** —— 记日志即可，
 	// 不要因为存档问题让用户看不到建议。
 	if snapshotStore, err := s.analyticsDB(); err == nil {
@@ -1438,9 +1447,37 @@ func (s *PortfolioService) PreviewRotationAt(portfolioID string, date int) (*Pla
 //
 // 与 ApplyRotation 的唯一区别：计划不是按最新交易日算，而是按 date 那天的
 // 数据算 —— 节假日/数据延迟导致月末没调仓时，用它补上那一次。
-func (s *PortfolioService) ApplyRotationAt(portfolioID string, date int) (*ApplyResult, error) {
-	return s.applyRotationWithPlan(portfolioID, func(item portfolio.Portfolio, store *portfolio.Store) (*PlanResult, error) {
+//
+// ⚠ expectedFingerprint 来自"预览"：应用会**重新计算**计划，若两次内容不一致
+// （数据刷新、财报修订都会导致）说明你确认的不是现在这份，直接拒绝并提示重新预览。
+// 实测：预览时 8 条清仓，22:00 应用时变成 4 条买入，点了确认却买了没看过的东西。
+func (s *PortfolioService) ApplyRotationAt(portfolioID string, date int, expectedFingerprint string) (*ApplyResult, error) {
+	rebuilt, err := func() (*PlanResult, error) {
+		store, err := s.db()
+		if err != nil {
+			return nil, err
+		}
+		item, err := store.Get(portfolioID)
+		if err != nil {
+			return nil, err
+		}
 		return s.buildQualityGrowthPlanAt(item, store, date)
+	}()
+	if err != nil {
+		return nil, err
+	}
+	actual := rebuilt.Fingerprint
+	if actual == "" {
+		actual = planFingerprint(rebuilt.Plan.Rows)
+	}
+	if expectedFingerprint != "" && actual != expectedFingerprint {
+		return nil, fmt.Errorf(
+			"预览已过期：按 %d 重算的结果与你确认的不一致（预览 %s → 现在 %s）。"+
+				"数据（财报/行情）在预览之后发生了变化，请重新预览后再应用。",
+			date, expectedFingerprint, actual)
+	}
+	return s.applyRotationWithPlan(portfolioID, func(item portfolio.Portfolio, store *portfolio.Store) (*PlanResult, error) {
+		return rebuilt, nil
 	})
 }
 
@@ -1840,4 +1877,18 @@ func (s *PortfolioService) persistRawBreadth(store *portfolio.Store, tradeDate i
 		return
 	}
 	slog.Info("原始口径广度已物化", "date", tradeDate, "rawReady", raw)
+}
+
+// planFingerprint 计算计划内容指纹：只看"代码+动作+目标层数"，与展示字段无关。
+func planFingerprint(rows []score.RotationRow) string {
+	if len(rows) == 0 {
+		return "empty"
+	}
+	parts := make([]string, 0, len(rows))
+	for _, row := range rows {
+		parts = append(parts, fmt.Sprintf("%s:%s:%d:%d", row.Code, row.Action, row.CurrentLayers, row.TargetLayers))
+	}
+	sort.Strings(parts)
+	sum := sha1.Sum([]byte(strings.Join(parts, "|")))
+	return hex.EncodeToString(sum[:8])
 }

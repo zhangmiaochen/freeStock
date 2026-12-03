@@ -80,9 +80,13 @@ export function ApplyRotation(portfolioID: string): $CancellablePromise<$models.
  * 
  * 与 ApplyRotation 的唯一区别：计划不是按最新交易日算，而是按 date 那天的
  * 数据算 —— 节假日/数据延迟导致月末没调仓时，用它补上那一次。
+ * 
+ * ⚠ expectedFingerprint 来自"预览"：应用会**重新计算**计划，若两次内容不一致
+ * （数据刷新、财报修订都会导致）说明你确认的不是现在这份，直接拒绝并提示重新预览。
+ * 实测：预览时 8 条清仓，22:00 应用时变成 4 条买入，点了确认却买了没看过的东西。
  */
-export function ApplyRotationAt(portfolioID: string, date: number): $CancellablePromise<$models.ApplyResult | null> {
-    return $Call.ByID(3289222511, portfolioID, date).then(($result: any) => {
+export function ApplyRotationAt(portfolioID: string, date: number, expectedFingerprint: string): $CancellablePromise<$models.ApplyResult | null> {
+    return $Call.ByID(3289222511, portfolioID, date, expectedFingerprint).then(($result: any) => {
         return $$createType4($result);
     });
 }

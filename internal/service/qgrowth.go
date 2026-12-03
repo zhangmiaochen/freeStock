@@ -849,6 +849,9 @@ func (s *PortfolioService) buildQualityGrowthPlanAtMode(item portfolio.Portfolio
 
 	// 方案 A：只在月末调仓窗口展示本次目标；其余日子只显示持仓，
 	// 不再展示"每天重算一次"的临时名单，保证"看到的 = 月末执行的"。
+	// 候选行去重：同一代码出现两次会让 savePlanSnapshots 撞候选快照主键
+	//（实测 12-02 22:00 落档失败：002832 重复）。计划行已去重，候选池也要。
+	rows = dedupeRowsByCode(rows)
 	candidates := rows
 	if !ignoreWindow && !isRebalanceWindowDate(latest) {
 		keepRows := make([]score.RotationRow, 0, len(positions))
@@ -879,6 +882,7 @@ func (s *PortfolioService) buildQualityGrowthPlanAtMode(item portfolio.Portfolio
 		StrategyID:        item.StrategyID,
 		StrategyLabel:     item.StrategyLabel,
 		DataOK:            dataOK,
+		Fingerprint:       planFingerprint(plan.Rows),
 		InRebalanceWindow: isRebalanceWindowDate(latest),
 		PrevRebalanceDate: prevRebalanceDate(latest),
 		Config: score.StrategyConfig{
@@ -1158,4 +1162,21 @@ func (s *PortfolioService) createQualityGrowthBacktest(
 	return &BacktestRunResult{
 		OK: true, RunID: runID, Metrics: metrics, Message: "质量成长回测完成",
 	}, nil
+}
+
+// dedupeRowsByCode 按代码去重（保留第一次出现），用于候选池落档与展示。
+func dedupeRowsByCode(rows []score.Row) []score.Row {
+	if len(rows) < 2 {
+		return rows
+	}
+	seen := make(map[string]bool, len(rows))
+	out := make([]score.Row, 0, len(rows))
+	for _, row := range rows {
+		if row.Code == "" || seen[row.Code] {
+			continue
+		}
+		seen[row.Code] = true
+		out = append(out, row)
+	}
+	return out
 }

@@ -663,8 +663,8 @@ export const api = {
     previewRotationAt: (portfolioID: string, date: number) =>
       PortfolioService.PreviewRotationAt(portfolioID, date) as Promise<PlanResult>,
     /** 用**指定日期**的建议补做调仓（月末那天漏做时用） */
-    applyRotationAt: (portfolioID: string, date: number) =>
-      PortfolioService.ApplyRotationAt(portfolioID, date) as Promise<ApplyResult>,
+    applyRotationAt: (portfolioID: string, date: number, fingerprint = "") =>
+      PortfolioService.ApplyRotationAt(portfolioID, date, fingerprint) as Promise<ApplyResult>,
 
     // ---- 资金（本金 / 现金 / 持仓市值）----
     //

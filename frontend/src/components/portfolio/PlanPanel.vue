@@ -264,6 +264,7 @@ async function doComplement() {
     const result = await api.portfolio.applyRotationAt(
       props.plan.portfolioId,
       props.plan.prevRebalanceDate ?? 0,
+      complementPreview.value?.fingerprint ?? "",
     );
     complementMessage.value =
       `已按 ${prevDateText.value} 的结论补做：新增 ${result.applied.added} 只、` +
