@@ -38,6 +38,8 @@ type cadenceVariant struct {
 	eventRefill bool
 	// refillGate 决定补位是否出手：always / bullOnly / bullScore
 	refillGate string
+	// takeProfit：浮盈达到该百分比就止盈卖出（0 = 关闭）
+	takeProfit float64
 }
 
 func (v cadenceVariant) String() string {
@@ -103,10 +105,9 @@ func TestQGCadence(t *testing.T) {
 	}
 	variants := []cadenceVariant{
 		{name: "monthly(基线)", refresh: "monthly"},
-		{name: "每日SL10", refresh: "monthly", stopLos: 10},
-		{name: "每日SL10+补位(总是)", refresh: "monthly", stopLos: 10, eventRefill: true, refillGate: "always"},
-		{name: "每日SL10+补位(牛市)", refresh: "monthly", stopLos: 10, eventRefill: true, refillGate: "bullOnly"},
-		{name: "每日SL10+补位(牛市+分数)", refresh: "monthly", stopLos: 10, eventRefill: true, refillGate: "bullScore"},
+		{name: "调仓日止盈15%", refresh: "monthly", takeProfit: 15, stopOnRefreshOnly: true},
+		{name: "调仓日止盈20%", refresh: "monthly", takeProfit: 20, stopOnRefreshOnly: true},
+		{name: "每日止盈20%", refresh: "monthly", takeProfit: 20},
 	}
 
 	for _, win := range windows {
@@ -202,6 +203,20 @@ func cadencePlanBuilder(
 		plan := score.RotationPlan{}
 		if refresh[dateInt(day.Date)] {
 			plan = qGrowthPlanRows(held, day.Rows, current)
+		}
+
+		// 止盈：浮盈达到阈值就卖出（与止损对称，同样只在有持仓时判断）。
+		if v.takeProfit > 0 {
+			var tp []score.RotationRow
+			for _, row := range held {
+				if row.PositionLayers > 0 && row.ProfitLossPct >= v.takeProfit {
+					tp = append(tp, stopRow(row, fmt.Sprintf("止盈：浮盈 %.1f%%", row.ProfitLossPct)))
+					delete(current, row.Code)
+				}
+			}
+			if len(tp) > 0 {
+				plan.Rows = append(plan.Rows, tp...)
+			}
 		}
 
 		// 止损：默认每个评估日都检查；stopOnRefreshOnly 时只在调仓日检查。
