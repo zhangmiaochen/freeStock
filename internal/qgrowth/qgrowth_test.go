@@ -81,14 +81,16 @@ func TestFilters(t *testing.T) {
 		{"基准", func(*Candidate) {}, true},
 		{"跌破MA200", func(c *Candidate) { c.Close = 7 }, false},
 		{"回撤不足", func(c *Candidate) { c.DD20 = -1 }, false},
-		{"回撤过深", func(c *Candidate) { c.DD20 = -25 }, false},
+		{"回撤到边界（-30%）", func(c *Candidate) { c.DD20 = -30 }, true},
+		{"回撤过深", func(c *Candidate) { c.DD20 = -35 }, false},
 		{"ROE不足", func(c *Candidate) { c.Fund.ROE = 5 }, false},
 		{"营收负增长", func(c *Candidate) { c.Fund.RevYoY = -1 }, false},
 		{"毛利率低", func(c *Candidate) { c.Fund.GrossMargin = 10 }, false},
 		{"负债过高", func(c *Candidate) { c.Fund.DebtRatio = 80 }, false},
 		{"现金流差", func(c *Candidate) { c.Fund.OCFRatio = 0.1 }, false},
 		{"上市不足", func(c *Candidate) { c.ListedDays = 100 }, false},
-		{"成交额不足", func(c *Candidate) { c.Amount20 = 1e7 }, false},
+		{"成交额到边界（1000 万）", func(c *Candidate) { c.Amount20 = 1e7 }, true},
+		{"成交额不足", func(c *Candidate) { c.Amount20 = 5e6 }, false},
 	}
 	for _, tc := range cases {
 		c := base

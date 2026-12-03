@@ -3,7 +3,7 @@
 // 设计口径见 reports/fund_strategy/开发说明_v3.md：
 //   - 基本面过滤：ROE(年化)≥8%、营收/净利同比≥0、毛利≥15%、负债≤70%、现金流/净利≥0.3
 //   - 趋势：收盘 > MA200
-//   - 回调：20 日回撤在 [-20%, -2%]
+//   - 回调：20 日回撤在 [-30%, -2%]（2026-12 全区间回测后从 -20% 放宽）
 //   - 打分：0.4*质量 + 0.4*成长 + 0.2*安全（截面百分位）
 //   - 权重：raw = 0.05 + rank²，归一化后单票上限 15%（迭代配平）
 package qgrowth
@@ -21,14 +21,14 @@ type Config struct {
 	N             int     `json:"n"`
 	TrendMA       int     `json:"trendMA"`
 	PullbackHi    float64 `json:"pullbackHi"`    // -2
-	PullbackLo    float64 `json:"pullbackLo"`    // -20
+	PullbackLo    float64 `json:"pullbackLo"`    // -30
 	MinROE        float64 `json:"minROE"`        // 8
 	MinRevYoY     float64 `json:"minRevYoY"`     // 0
 	MinNPYoY      float64 `json:"minNPYoY"`      // 0
 	MinGross      float64 `json:"minGross"`      // 15
 	MaxDebt       float64 `json:"maxDebt"`       // 70
 	MinOCF        float64 `json:"minOCF"`        // 0.3
-	MinAmount20   float64 `json:"minAmount20"`   // 3e7
+	MinAmount20   float64 `json:"minAmount20"`   // 1e7
 	MinListedDays int     `json:"minListedDays"` // 250
 	MaxWeight     float64 `json:"maxWeight"`     // 0.15
 	BearExposure  float64 `json:"bearExposure"`  // 0.5
@@ -43,9 +43,17 @@ type Config struct {
 // DefaultConfig 返回冻结参数。
 func DefaultConfig() Config {
 	return Config{
-		N: 8, TrendMA: 200, PullbackHi: -2, PullbackLo: -20,
+		N: 8, TrendMA: 200, PullbackHi: -2, PullbackLo: -30,
 		MinROE: 8, MinRevYoY: 0, MinNPYoY: 0, MinGross: 15, MaxDebt: 70, MinOCF: 0.3,
-		MinAmount20: 3e7, MinListedDays: 250, MaxWeight: 0.15, BearExposure: 0.5, Band: 0.01,
+		// 20 日均额门槛与回调下界是 2026-12 全区间回测选出来的（2000-01~2026-11）：
+		//
+		//	3000 万 / -20%  年化 13.05%  回撤 43.35%  夏普 0.49（旧默认）
+		//	1000 万 / -30%  年化 15.40%  回撤 44.19%  夏普 0.57（当前）
+		//
+		// 两段分开看：2000-2015 15.94%→20.04%，2016-2026 6.65%→9.95%，
+		// 收益改善在两段都成立，但 2016 之后回撤从 23.69% 升到 31.85%（小票波动更大）。
+		// 想退回旧口径：MinAmount20 改回 3e7、PullbackLo 改回 -20 即可。
+		MinAmount20: 1e7, MinListedDays: 250, MaxWeight: 0.15, BearExposure: 0.5, Band: 0.01,
 	}
 }
 
