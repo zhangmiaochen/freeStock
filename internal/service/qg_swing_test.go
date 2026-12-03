@@ -33,6 +33,11 @@ type swingVariant struct {
 	dipPct       float64 // 浮亏到该百分比加一层
 	bullOnly     bool    // 指数不在 MA200 上方时，不做任何换股（只保留持股）
 	targetIsBand bool    // 目标价改为"触及布林上轨"（研究用，不是默认）
+	// holdRule：只要趋势没坏就一直持有（none / ma200 / ma60）。
+	// 这是"看两三年赛道、敢拿长"的机械化近似：不因为掉出前 8 名就卖。
+	holdRule string
+	// baseline 用产品口径（月度评分加权、无额外规则）
+	baseline bool
 }
 
 func TestQGSwing(t *testing.T) {
@@ -63,9 +68,10 @@ func TestQGSwing(t *testing.T) {
 		{"2016-2026", 20160101, 20261120},
 	}
 	variants := []swingVariant{
-		{name: "基线(月度评分)", n: 8, maxLayers: 15},
-		{name: "波段:目标15%", n: 10, baseLayers: 10, maxLayers: 30, takeProfit: 15},
-		{name: "波段:目标=布林上轨", n: 10, baseLayers: 10, maxLayers: 30, targetIsBand: true},
+		{name: "基线(月度评分)", n: 8, maxLayers: 15, baseline: true},
+		{name: "赛道持有:跌破MA200才卖", n: 8, maxLayers: 15, holdRule: "ma200"},
+		{name: "赛道持有:跌破MA60才卖", n: 8, maxLayers: 15, holdRule: "ma60"},
+		{name: "赛道持有MA200+目标15%", n: 8, maxLayers: 15, holdRule: "ma200", takeProfit: 15},
 	}
 
 	for _, win := range windows {
@@ -78,6 +84,8 @@ func TestQGSwing(t *testing.T) {
 		}
 		benchMA := benchmarkMA200(bench)
 		boll := bollingerIndex(bars)
+		ma200 := movingAverageIndex(bars, 200)
+		ma60 := movingAverageIndex(bars, 60)
 		calendar := make([]int, 0, len(days))
 		for _, day := range days {
 			if d, e := strconv.Atoi(day.Date); e == nil {
@@ -112,9 +120,14 @@ func TestQGSwing(t *testing.T) {
 			}
 			engine := backtest.New(btCfg, days, bars, bench)
 			var builder backtest.PlanBuilder
-			if v.baseLayers == 0 {
-				// 基线：沿用产品口径（月度调仓、按评分加权、无止损/止盈）
+			if v.baseline {
 				builder = cadencePlanBuilder(cfg, bench, benchMA, monthEnd, cadenceVariant{name: "baseline"})
+			} else if v.holdRule != "" {
+				ma := ma200
+				if v.holdRule == "ma60" {
+					ma = ma60
+				}
+				builder = convictionBuilder(monthEnd, cfg, ma, boll, v)
 			} else {
 				builder = swingBuilder(monthEnd, cfg, bench, benchMA, boll, v)
 			}
@@ -307,5 +320,124 @@ func swingSell(row score.Row, reason string) score.RotationRow {
 		CurrentLayers: row.PositionLayers, TargetLayers: 0,
 		LayersDelta: -row.PositionLayers, SourceType: "holding",
 		Reason: reason, IsExecutable: true, Score: row.TotalScore,
+	}
+}
+
+// movingAverageIndex 计算每只股票每个日期的 N 日均线（只用当日及以前的数据）。
+func movingAverageIndex(bars []backtest.PriceBar, window int) map[string]map[string]float64 {
+	byCode := make(map[string][]backtest.PriceBar, 1024)
+	for _, bar := range bars {
+		byCode[bar.Code] = append(byCode[bar.Code], bar)
+	}
+	out := make(map[string]map[string]float64, len(byCode))
+	for code, list := range byCode {
+		sort.Slice(list, func(i, j int) bool { return list[i].Date < list[j].Date })
+		if len(list) < window {
+			continue
+		}
+		sum := 0.0
+		points := make(map[string]float64, len(list))
+		for i, bar := range list {
+			sum += bar.Close
+			if i >= window {
+				sum -= list[i-window].Close
+			}
+			if i >= window-1 {
+				points[bar.Date] = sum / float64(window)
+			}
+		}
+		out[code] = points
+	}
+	return out
+}
+
+// convictionBuilder 实现"看赛道拿长线"的机械化版本：
+//   - 持仓只要还在均线上方就不卖（不因为掉出前 8 名而卖出）；
+//   - 跌破均线才卖，空出的名额从当天候选里补；
+//   - 可选：浮盈达到目标就卖（"上涨时卖得坚决"）。
+func convictionBuilder(
+	monthEnd map[int]bool, cfg qgrowth.Config, ma map[string]map[string]float64,
+	boll map[string]map[string]bollPoint, v swingVariant,
+) backtest.PlanBuilder {
+	// layers 记录每只持仓的目标层数（买多少由评分权重决定，这里简化为等权基础层）
+	layers := map[string]int{}
+	base := v.baseLayers
+	if base < 1 {
+		base = int(cfg.MaxWeight * 100)
+	}
+	if base < 1 {
+		base = 10
+	}
+	refresh := func(held []score.Row, day backtest.StrengthDay) score.RotationPlan {
+		plan := score.RotationPlan{EntryAllowed: true}
+		heldSet := map[string]bool{}
+		for _, row := range held {
+			heldSet[row.Code] = true
+			// 趋势破坏 → 卖出
+			if points, ok := ma[row.Code]; ok {
+				if avg, ok := points[day.Date]; ok && row.CurrentPrice > 0 && row.CurrentPrice < avg {
+					plan.Rows = append(plan.Rows, swingSell(row, fmt.Sprintf("跌破均线 %.2f（现价 %.2f）", avg, row.CurrentPrice)))
+					delete(layers, row.Code)
+					continue
+				}
+			}
+			// 赛道没坏：保持当前层数（不因为排名下降而卖）
+			plan.Rows = append(plan.Rows, score.RotationRow{
+				Code: row.Code, Name: row.Name, Action: score.ActionKeep,
+				ActionLabel:   score.ActionLabel(score.ActionKeep),
+				CurrentLayers: row.PositionLayers, TargetLayers: row.PositionLayers,
+				SourceType: "holding", Reason: "赛道未破坏，继续持有",
+				IsExecutable: false, Score: row.TotalScore,
+			})
+		}
+		// 用当天候选补空缺（不超过 v.n 只）
+		slots := v.n - len(heldSet)
+		if slots > 0 {
+			for _, row := range day.Rows {
+				if slots <= 0 {
+					break
+				}
+				if heldSet[row.Code] {
+					continue
+				}
+				target := base
+				if target > v.maxLayers {
+					target = v.maxLayers
+				}
+				plan.Rows = append(plan.Rows, score.RotationRow{
+					Code: row.Code, Name: row.Name, Action: score.ActionAdd,
+					ActionLabel:   score.ActionLabel(score.ActionAdd),
+					CurrentLayers: 0, TargetLayers: target, LayersDelta: target,
+					SourceType: "candidate", Reason: "补入赛道候选",
+					IsExecutable: true, Score: row.TotalScore,
+				})
+				heldSet[row.Code] = true
+				layers[row.Code] = target
+				slots--
+			}
+		}
+		return plan
+	}
+
+	return func(held []score.Row, day backtest.StrengthDay) score.RotationPlan {
+		d, _ := strconv.Atoi(day.Date)
+		var plan score.RotationPlan
+		if monthEnd[d] {
+			plan = refresh(held, day)
+		}
+		// 止盈：任何一天都可以（"上涨时卖得坚决"）
+		if v.takeProfit > 0 {
+			var profits []score.RotationRow
+			for _, row := range held {
+				if row.PositionLayers > 0 && row.ProfitLossPct >= v.takeProfit {
+					profits = append(profits, swingSell(row, fmt.Sprintf("达到目标 +%.0f%%（实际 %.1f%%）", v.takeProfit, row.ProfitLossPct)))
+					delete(layers, row.Code)
+				}
+			}
+			if len(profits) > 0 {
+				plan.Rows = append(plan.Rows, profits...)
+			}
+		}
+		return plan
 	}
 }
