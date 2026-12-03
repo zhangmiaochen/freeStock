@@ -855,11 +855,14 @@ func (s *Store) DeletePosition(portfolioID, code string) error {
 	if date, err := s.LatestStrengthDateAny(); err == nil && date > 0 {
 		tradeDate = fmt.Sprintf("%d", date)
 	}
-	if tradeDate == "" {
-		tradeDate = NormalizeDate(existing.EntryDate)
-	}
+	// ⚠ 兜底顺序：显式日期 → **今天** → 建仓日。
+	// 以前"今天"排在建仓日之后，于是 12-02 手动删掉 11-04 建的仓，
+	// 流水日期被写成 11-04，事后看不出这次删除到底发生在哪天。
 	if tradeDate == "" {
 		tradeDate = time.Now().Format("20060102")
+	}
+	if tradeDate == "" {
+		tradeDate = NormalizeDate(existing.EntryDate)
 	}
 
 	return s.insertTxn(Transaction{

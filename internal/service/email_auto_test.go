@@ -2,6 +2,7 @@ package service
 
 import (
 	"testing"
+	"time"
 
 	"freestock/internal/portfolio"
 	"freestock/internal/score"
@@ -36,8 +37,12 @@ func TestPlanHasExecutableChange(t *testing.T) {
 
 // shouldAutoApply：只有自动组合 + 有变化才应用；手动/半自动永远不应用。
 func TestShouldAutoApply(t *testing.T) {
+	// 固定"今天"= 2026-10-30（当月最后一个工作日），让月末条件可控
+	origNow := nowFunc
+	nowFunc = func() time.Time { return time.Date(2026, 10, 30, 22, 0, 0, 0, time.Local) }
+	defer func() { nowFunc = origNow }()
 	svc := &PortfolioService{}
-	change := &PlanResult{StrengthDate: 20261030, DataOK: true, Plan: score.RotationPlan{Rows: []score.RotationRow{
+	change := &PlanResult{StrengthDate: todayInt(), DataOK: true, Plan: score.RotationPlan{Rows: []score.RotationRow{
 		{Action: score.ActionAdd, IsExecutable: true, CurrentLayers: 0, TargetLayers: 3},
 	}}}
 	noChange := &PlanResult{StrengthDate: 20261030, Plan: score.RotationPlan{Rows: []score.RotationRow{
@@ -61,6 +66,13 @@ func TestShouldAutoApply(t *testing.T) {
 	if !svc.shouldAutoApply(portfolio.Portfolio{Type: portfolio.TypeAuto, StrategyID: portfolio.StrategyQualityGrowth}, change) {
 		t.Error("质量成长月末 + 有建仓 应自动应用")
 	}
+	// 过期计划（月末但不是今天）→ 不自动应用：实测 12-01 拿 11-30 的名单下过单
+	staleMonthEnd := &PlanResult{StrengthDate: 20260930, DataOK: true, Plan: score.RotationPlan{Rows: []score.RotationRow{
+		{Action: score.ActionAdd, IsExecutable: true, CurrentLayers: 0, TargetLayers: 3},
+	}}}
+	if svc.shouldAutoApply(portfolio.Portfolio{Type: portfolio.TypeAuto, StrategyID: portfolio.StrategyQualityGrowth}, staleMonthEnd) {
+		t.Error("过期计划（计划日≠今天）不应自动应用")
+	}
 	// 质量成长：非月末（11-04）→ 不应用
 	midMonth := &PlanResult{StrengthDate: 20261104, DataOK: true, Plan: score.RotationPlan{Rows: []score.RotationRow{
 		{Action: score.ActionAdd, IsExecutable: true, CurrentLayers: 0, TargetLayers: 3},
@@ -71,14 +83,14 @@ func TestShouldAutoApply(t *testing.T) {
 	// 质量成长：只有清仓、没有建仓 → 不应用
 	// 质量成长月末：**空名单（只有清仓）也要自动执行** —— 那是策略结论
 	// （目标名单为空 = 目标层数全 0 = 持币），回测同一天也是这么做的。
-	clearOnly := &PlanResult{StrengthDate: 20261030, DataOK: true, Plan: score.RotationPlan{Rows: []score.RotationRow{
+	clearOnly := &PlanResult{StrengthDate: todayInt(), DataOK: true, Plan: score.RotationPlan{Rows: []score.RotationRow{
 		{Action: score.ActionClear, IsExecutable: true, CurrentLayers: 8, TargetLayers: 0},
 	}}}
 	if !svc.shouldAutoApply(portfolio.Portfolio{Type: portfolio.TypeAuto, StrategyID: portfolio.StrategyQualityGrowth}, clearOnly) {
 		t.Error("质量成长月末 + 取数正常 + 空名单，应当自动清仓")
 	}
 	// 但取数不完整（DataOK=false）时绝不能清仓：那是数据缺口，不是策略结论
-	clearOnlyBroken := &PlanResult{StrengthDate: 20261030, DataOK: false, Plan: score.RotationPlan{Rows: []score.RotationRow{
+	clearOnlyBroken := &PlanResult{StrengthDate: todayInt(), DataOK: false, Plan: score.RotationPlan{Rows: []score.RotationRow{
 		{Action: score.ActionClear, IsExecutable: true, CurrentLayers: 8, TargetLayers: 0},
 	}}}
 	if svc.shouldAutoApply(portfolio.Portfolio{Type: portfolio.TypeAuto, StrategyID: portfolio.StrategyQualityGrowth}, clearOnlyBroken) {

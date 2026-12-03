@@ -983,6 +983,15 @@ func (s *PortfolioService) shouldAutoApply(item portfolio.Portfolio, plan *PlanR
 	if !planHasExecutableChange(plan) {
 		return false
 	}
+	// ⚠ **计划必须是"今天"的**，否则一律不自动执行。
+	//
+	// 实测事故：12-01 晚上发日报时，评分数据还停在 11-30（月末），
+	// 于是"月末调仓"条件成立 → 自动应用了 11-30 那份计划，
+	// 买进了 4 只用户**明确决定不用**的股票。
+	// 自动下单必须以"评估日 == 计划日"为前提，过期计划只展示不执行。
+	if plan.StrengthDate != todayInt() {
+		return false
+	}
 	if item.StrategyID == portfolio.StrategyQualityGrowth {
 		if !s.isMonthEndTradeDate(plan.StrengthDate) {
 			return false
@@ -1128,6 +1137,10 @@ func (s *PortfolioService) buildPortfolioDigest(
 		// 有动作却没自动应用：把**原因**写进日报，别让用户事后才发现
 		// "上个月末的调仓没执行、仓位一直没动"。
 		switch {
+		case plan.StrengthDate != todayInt():
+			out.Notes = append(out.Notes, fmt.Sprintf(
+				"本次未自动应用：计划基于 %d 的评分，而今天是 %d —— "+
+					"过期计划只展示不执行（避免按旧名单下单）。", plan.StrengthDate, todayInt()))
 		case item.StrategyID == portfolio.StrategyQualityGrowth && !s.isMonthEndTradeDate(plan.StrengthDate):
 			out.Notes = append(out.Notes, fmt.Sprintf(
 				"本次未自动应用：质量成长只在月末调仓日执行（这次是 %d，最近一个调仓日 %s）。",
@@ -1550,4 +1563,13 @@ func (s *PortfolioService) markSentKey(key string) {
 	s.emailSched.mu.Lock()
 	s.emailSched.lastSentKey = key
 	s.emailSched.mu.Unlock()
+}
+
+// nowFunc 便于测试固定"今天"（月末判断依赖它）。
+var nowFunc = time.Now
+
+// todayInt 返回本机当天日期（YYYYMMDD）。
+func todayInt() int {
+	now := nowFunc()
+	return now.Year()*10000 + int(now.Month())*100 + now.Day()
 }
