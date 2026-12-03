@@ -153,15 +153,19 @@ func TestQGSweep(t *testing.T) {
 		for k, val := range v.env {
 			_ = os.Setenv(k, val)
 		}
+		capital := 100000.0
+		if v := os.Getenv("FREESTOCK_QG_SWEEP_CAPITAL"); v != "" {
+			fmt.Sscanf(v, "%f", &capital)
+		}
 		res, err := svc.createQualityGrowthBacktest(BacktestRequest{
-			PortfolioID: item.ID, StartDate: start, EndDate: end, InitialCapital: 100000,
+			PortfolioID: item.ID, StartDate: start, EndDate: end, InitialCapital: capital,
 		}, item)
 		if err != nil {
 			t.Logf("%-18s ERR %v", v.name, err)
 			continue
 		}
 		m := res.Metrics
-		t.Logf("%-18s 年化=%6.2f%% 回撤=%6.2f%% 夏普=%5.2f 卡玛=%5.2f 成交=%6d 总收益=%9.2f%%",
-			v.name, m.AnnualReturn, m.MaxDrawdown, m.SharpeRatio, m.CalmarRatio, m.TotalTrades, m.TotalReturn)
+		t.Logf("%-18s 本金=%7.0f 年化=%6.2f%% 回撤=%6.2f%% 夏普=%5.2f 卡玛=%5.2f 成交=%6d 总收益=%9.2f%% 平均仓位=%5.2f%%",
+			v.name, capital, m.AnnualReturn, m.MaxDrawdown, m.SharpeRatio, m.CalmarRatio, m.TotalTrades, m.TotalReturn, m.AvgPositionRatio)
 	}
 }
