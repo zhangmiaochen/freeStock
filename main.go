@@ -69,25 +69,39 @@ func setupLogging() (io.Writer, func()) {
 }
 
 // logFilePaths 按优先级给出候选日志路径：
-// 先容器/NAS 指定的数据目录，再用户缓存目录，最后退回程序所在目录
-// （绿色版/受限环境常常只能写后者）。
+// 容器/NAS 指定的数据目录 → 程序所在目录的 logs/ → 当前目录的 logs/。
+// 不再写用户缓存目录（C 盘），绿色版直接落在软件目录下。
 func logFilePaths() []string {
 	var paths []string
 	// ⚠ 容器部署：日志必须落在挂载卷上，否则 docker logs 之外啥都留不下
 	if dir := strings.TrimSpace(os.Getenv("FREESTOCK_DATA_DIR")); dir != "" {
 		paths = append(paths, filepath.Join(dir, "logs", "freeStock.log"))
 	}
-	if dir, err := os.UserCacheDir(); err == nil && dir != "" {
-		paths = append(paths, filepath.Join(dir, "FreeStock", "freeStock.log"))
-	} else if err != nil {
-		log.Printf("[FreeStock] 用户缓存目录不可用: %v", err)
-	}
+	exeDir := ""
 	if exe, err := os.Executable(); err == nil {
-		paths = append(paths, filepath.Join(filepath.Dir(exe), "freeStock.log"))
+		exeDir = filepath.Dir(exe)
 	} else {
 		log.Printf("[FreeStock] 无法获取程序路径: %v", err)
 	}
+	// 开发模式（go run）可执行文件在 %TEMP%，此时优先当前目录，日志别落临时目录。
+	useExe := exeDir != "" && !withinDir(exeDir, os.TempDir())
+	if useExe {
+		paths = append(paths, filepath.Join(exeDir, "logs", "freeStock.log"))
+	}
+	if wd, err := os.Getwd(); err == nil && wd != "" {
+		paths = append(paths, filepath.Join(wd, "logs", "freeStock.log"))
+	}
 	return paths
+}
+
+// withinDir 判断 path 是否位于 dir 之下（大小写不敏感，Windows）。
+func withinDir(path, dir string) bool {
+	if path == "" || dir == "" {
+		return false
+	}
+	path = strings.ToLower(filepath.Clean(path))
+	dir = strings.ToLower(filepath.Clean(dir))
+	return path == dir || strings.HasPrefix(path, dir+string(filepath.Separator))
 }
 
 // serverHost / serverPort 决定 server 模式（-tags server）监听的地址。
@@ -191,7 +205,7 @@ func main() {
 	sink, closeLog := setupLogging()
 	defer closeLog()
 
-	logger := slog.New(slog.NewTextHandler(sink, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	logger := slog.New(slog.NewTextHandler(sink, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	// 服务层用 slog.Info/Error 打点，这里设为默认 logger，日志才能进同一个文件
 	slog.SetDefault(logger)
 
@@ -226,7 +240,7 @@ func main() {
 		Name:        "FreeStock",
 		Description: "A 股本地量化数据工具（数据来自 free-stockdb）",
 		Logger:      logger,
-		LogLevel:    slog.LevelDebug,
+		LogLevel:    slog.LevelInfo,
 		Services: []application.Service{
 			application.NewService(stockService),
 			application.NewService(portfolioService),

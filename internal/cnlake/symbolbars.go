@@ -561,12 +561,23 @@ func splitBuckets(bucketDir, barsDir string) (int, int64, int64, error) {
 			}
 			// 代码为空的行走不进缓存：它没有归属，读了也没人要
 			if code != "" {
-				if err := parquet.WriteFile(filepath.Join(barsDir, code+".parquet"), bucket[start:end]); err != nil {
+				// 0.25 湖的月份分区与 _mixed 在重叠日期会各有一行（值一致），
+				// 缓存里也按 (代码, 日期) 去重 —— 否则 K 线会出现重复交易日。
+				slice := bucket[start:end]
+				deduped := slice[:0]
+				for _, row := range slice {
+					if n := len(deduped); n > 0 && deduped[n-1].TradeDate == row.TradeDate {
+						continue
+					}
+					deduped = append(deduped, row)
+				}
+				slice = deduped
+				if err := parquet.WriteFile(filepath.Join(barsDir, code+".parquet"), slice); err != nil {
 					return symbols, rows, latest, err
 				}
 				symbols++
-				rows += int64(end - start)
-				if date := bucket[end-1].Date(); date > latest {
+				rows += int64(len(slice))
+				if date := slice[len(slice)-1].Date(); date > latest {
 					latest = date
 				}
 			}

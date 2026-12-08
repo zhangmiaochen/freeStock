@@ -108,7 +108,7 @@ func (s *StockService) financialStatements(code string, itemLimit int) Financial
 	}
 
 	if !lake.Available() {
-		out.Detail = "未找到 cnequity 数据湖。可在配置里指定数据湖根目录（curated 的上一级），或设置环境变量 FREESTOCK_CNLAKE。"
+		out.Detail = "未找到 cnequity 数据湖。可在配置里指定数据湖根目录（含 curated/ 或 lake/data/main/ 的那一级），或设置环境变量 FREESTOCK_CNLAKE。"
 		return out
 	}
 
@@ -500,7 +500,7 @@ func (s *StockService) GetDataLakeStatus() *DataLakeInfo {
 	}
 
 	if !lake.Available() {
-		info.Detail = "未找到 cnequity 数据湖。设置数据湖根目录（含 curated 子目录的那一级），" +
+		info.Detail = "未找到 cnequity 数据湖。设置数据湖根目录（含 curated/ 或 lake/data/main/ 的那一级），" +
 			"或设置环境变量 FREESTOCK_CNLAKE。"
 		return info
 	}

@@ -1,12 +1,12 @@
-// Package cnlake 只读访问 cnequity 数据湖的 curated parquet。
+// Package cnlake 只读访问 cnequity 数据湖的 parquet。
 //
-// 为什么需要它：free-stockdb 的默认数据集不含财务报表，
-// 而 cnequity 的数据湖定义了 financial_statement_items、share_structure、
-// shareholder_counts、top_holders、valuation_metrics 等数据集，
-// 落盘为 curated/<数据集>/<分区>/part-merged.parquet。
+// 数据湖有两代布局，读取侧都要支持：
 //
-// 这里刻意做成「按需直读 parquet」而不是写死结构体：
-// 数据湖的 schema 会演进（比如加字段），按 schema 动态取值更耐用。
+//   - 0.24 及更早：`curated/<数据集>/<分区>/part-merged.parquet`；
+//   - 0.25 起：`lake/data/main/<数据集>/<分区>/*.parquet`（湖目录）。
+//
+// 两者都按分区目录存放 parquet，区别只在根目录和分区名（0.25 的分区值
+// 不再带 `trade_date=` 前缀）。读取时按"根目录存在哪个就用哪个"选择。
 package cnlake
 
 import (
@@ -43,6 +43,8 @@ var financeDatasets = []string{
 // Lake 是数据湖的只读句柄。
 type Lake struct {
 	root string
+	// base 是数据集根目录：旧版 `<root>/curated`，0.25 版 `<root>/lake/data/main`。
+	base string
 
 	mu    sync.Mutex
 	files map[string][]string // 数据集 -> parquet 文件列表（带缓存）
@@ -66,6 +68,31 @@ type Lake struct {
 	// 目录变了（新增/删除交易日分区）就必须重列，否则进程不重启就永远答旧日期。
 	barDatesLoaded bool
 	barDatesDirMod time.Time
+	barDatesAt     time.Time
+
+	// 0.25 湖的 daily_bars/_mixed：一天一个 parquet，文件名是哈希、不含日期。
+	// 这里按 parquet footer 的 trade_date 统计建"日期 → 文件"索引。
+	mixedLoaded bool
+	mixedDirMod time.Time
+	mixedIdx    []mixedDay
+
+	// coveredDates 是非 _mixed 分区已经覆盖的交易日（月份分区优先于 _mixed）。
+	coveredLoaded bool
+	coveredDirMod time.Time
+	coveredAt     time.Time
+	coveredDates  map[int64]bool
+
+	// overlapDates 是 _mixed 与月份分区同时包含的交易日。这些日期两份文件都要读，
+	// 但行要按 (代码, 日期) 去重 —— 逻辑数据集就是"并集 + 去重"。
+	overlapLoaded bool
+	overlapAt     time.Time
+	overlapSet    map[int64]bool
+
+	// 非日线数据集的 _mixed 年份索引（valuation_metrics 等）：文件名无日期，
+	// 按 parquet footer 的 trade_date 折算年份，供 FilesForYears 裁剪。
+	mixedYearMu    sync.Mutex
+	mixedYearCache map[string]map[string]int
+	mixedYearMod   map[string]time.Time
 
 	// recentBarDate / recentBarFP / recentBarAt：LatestTradeDate 的定向缓存（只扫最新分区）。
 	recentBarDate int64
@@ -104,65 +131,98 @@ func Open(root string) *Lake {
 		root = Detect()
 	}
 	return &Lake{
-		root:      root,
-		files:     map[string][]string{},
-		filesAt:   map[string]time.Time{},
-		filesSeen: map[string]time.Time{},
+		root:           root,
+		base:           detectBase(root),
+		files:          map[string][]string{},
+		filesAt:        map[string]time.Time{},
+		filesSeen:      map[string]time.Time{},
+		mixedYearCache: map[string]map[string]int{},
+		mixedYearMod:   map[string]time.Time{},
 	}
 }
 
-// Detect 依次探测环境变量与常见路径，返回第一个存在且带 curated 子目录的位置。
+// detectBase 返回数据集根目录：0.25 布局用 lake/data/main，旧布局用 curated。
+// 两者同时存在时优先湖目录（0.25 是当前发布版本，curated 可能只是旧备份）；
+// 但湖目录里一个数据集都没有时（升级中断）回退旧目录，避免把空湖当数据源。
+func detectBase(root string) string {
+	if root == "" {
+		return ""
+	}
+	lake := filepath.Join(root, "lake", "data", "main")
+	if hasAnyDatasetDir(lake) {
+		return lake
+	}
+	if info, err := os.Stat(filepath.Join(root, "curated")); err == nil && info.IsDir() {
+		return filepath.Join(root, "curated")
+	}
+	return ""
+}
+
+// hasAnyDatasetDir 判断目录下是否至少有一个数据集子目录（跳过 `_` 开头的内部目录）。
+func hasAnyDatasetDir(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && !strings.HasPrefix(entry.Name(), "_") {
+			return true
+		}
+	}
+	return false
+}
+
+// Detect 依次探测环境变量与常见路径，返回第一个存在数据集根目录的位置。
 func Detect() string {
 	if env := strings.TrimSpace(os.Getenv("FREESTOCK_CNLAKE")); env != "" {
-		if hasCurated(env) {
+		if detectBase(env) != "" {
 			return env
 		}
 	}
 	for _, candidate := range defaultRoots {
-		if hasCurated(candidate) {
+		if detectBase(candidate) != "" {
 			return candidate
 		}
 	}
 	return ""
 }
 
-func hasCurated(root string) bool {
-	if root == "" {
-		return false
-	}
-	info, err := os.Stat(filepath.Join(root, "curated"))
-	return err == nil && info.IsDir()
-}
-
 // Root 返回当前使用的数据湖根目录（可能为空）。
 func (l *Lake) Root() string { return l.root }
 
 // Available 判断数据湖是否可用。
-func (l *Lake) Available() bool { return hasCurated(l.root) }
+func (l *Lake) Available() bool { return l.base != "" }
 
-// DatasetDir 返回某个数据集的 curated 目录。
+// DatasetDir 返回某个数据集的数据目录。
 func (l *Lake) DatasetDir(name string) string {
-	return filepath.Join(l.root, "curated", name)
+	if l.base == "" {
+		return ""
+	}
+	return filepath.Join(l.base, name)
 }
 
 // HasDataset 判断数据集目录是否存在。
 func (l *Lake) HasDataset(name string) bool {
-	info, err := os.Stat(l.DatasetDir(name))
+	dir := l.DatasetDir(name)
+	if dir == "" {
+		return false
+	}
+	info, err := os.Stat(dir)
 	return err == nil && info.IsDir()
 }
 
-// Datasets 列出 curated 下已有的数据集名。
+// Datasets 列出数据集根下已有的数据集名。
 func (l *Lake) Datasets() []string {
-	if !l.Available() {
+	if l.base == "" {
 		return nil
 	}
-	entries, err := os.ReadDir(filepath.Join(l.root, "curated"))
+	entries, err := os.ReadDir(l.base)
 	if err != nil {
 		return nil
 	}
 	out := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir() {
+		if entry.IsDir() && !strings.HasPrefix(entry.Name(), "_") {
 			out = append(out, entry.Name())
 		}
 	}
@@ -208,15 +268,18 @@ func (l *Lake) DatasetFiles(name string) []string {
 	l.mu.Lock()
 	cached, ok := l.files[name]
 	at := l.filesAt[name]
+	seen := l.filesSeen[name]
 	l.mu.Unlock()
 	if ok {
-		// 目录 mtime 没变 → 文件列表不可能变（新增/删除分区都会改它）
+		// 目录 mtime 没变时也要周期性重列：0.25 湖把当月数据写在 `2026-12/` 里，
+		// 新增文件只改月份目录的 mtime，不改 daily_bars 的 mtime —— 只靠 mtime
+		// 会一直答旧文件列表（直到进程重启）。
 		if dirMod.Equal(at) {
-			return cached
-		}
-		// mtime 变了，但也不是无条件重列：目录 mtime 会被"往里写临时文件"
-		// 之类无关操作刷新，所以加一道时间闸，避免频繁重列。
-		if entry := l.filesSeen[name]; !entry.IsZero() && time.Since(entry) < datasetFilesTTL {
+			if !seen.IsZero() && time.Since(seen) < datasetFilesTTL {
+				return cached
+			}
+		} else if !seen.IsZero() && time.Since(seen) < datasetFilesTTL {
+			// mtime 变了，但刚重列过：避免频繁 WalkDir（写入期目录 mtime 会抖动）。
 			return cached
 		}
 	}
@@ -271,6 +334,7 @@ func (l *Lake) InvalidateDatasetFiles() {
 	l.barDates = nil
 	l.barDatesLoaded = false
 	l.barDatesDirMod = time.Time{}
+	l.barDatesAt = time.Time{}
 	// 「最新交易日」和分区目录列表也缓存过，必须一起清 ——
 	// 否则 cne 更新完成的回调之后，LatestTradeDate 还会在 TTL 内答旧日期。
 	l.recentBarDate = 0
@@ -279,7 +343,23 @@ func (l *Lake) InvalidateDatasetFiles() {
 	l.partsCache = nil
 	l.partsAt = time.Time{}
 	l.partsDirMod = time.Time{}
+	// _mixed 日期索引与"已覆盖日期"也依赖文件系统，必须一起失效。
+	l.mixedLoaded = false
+	l.mixedDirMod = time.Time{}
+	l.mixedIdx = nil
+	l.coveredLoaded = false
+	l.coveredDirMod = time.Time{}
+	l.coveredAt = time.Time{}
+	l.coveredDates = nil
+	l.overlapLoaded = false
+	l.overlapAt = time.Time{}
+	l.overlapSet = nil
 	l.barDatesMu.Unlock()
+
+	l.mixedYearMu.Lock()
+	l.mixedYearCache = map[string]map[string]int{}
+	l.mixedYearMod = map[string]time.Time{}
+	l.mixedYearMu.Unlock()
 }
 
 // Partition 是数据集下的一个分区目录，例如 report_period=2024Q4。
@@ -303,8 +383,8 @@ func (l *Lake) Partitions(name string) []Partition {
 		if !entry.IsDir() {
 			continue
 		}
-		key, value, found := strings.Cut(entry.Name(), "=")
-		if !found {
+		key, value := partitionKeyValueFor(name, entry.Name())
+		if value == "" {
 			continue
 		}
 		files := 0

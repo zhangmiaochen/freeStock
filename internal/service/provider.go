@@ -488,6 +488,7 @@ func (p *lakeProvider) DropBulk() {
 	p.bulkFrom, p.bulkTo = 0, 0
 	p.bulkMu.Unlock()
 }
+
 // BulkBars 一次性把 [start,end] 的**全市场**日线灌进批量缓存，并返回只读副本。
 //
 // 为什么需要它：质量成长回测要"一次要全市场 × 长区间"，
@@ -992,13 +993,19 @@ func (p *lakeProvider) KlineHistory(ctx context.Context, code string, start, end
 		start = 19900101
 	}
 
-	// 缓存过期/缺失时把重建挂到后台（非阻塞）
-	p.EnsureSymbolBars()
-
-	bars, ok, err := p.symbolBarsFor(code, end)
-	if err != nil {
-		slog.Warn("按股票日线缓存读取失败，退回直读", "code", code, "err", err)
-		ok = false
+	// 缓存过期/缺失时把重建挂到后台（非阻塞）。
+	// ⚠ 只做一次指纹校验：EnsureSymbolBars 与 symbolBarsFor 都会重算
+	// 6,000+ 个源文件的指纹，K 线每次请求做两遍会白花 ~60ms。
+	manifest, ready := p.symbolCacheReady()
+	var bars []cnlake.BarRow
+	ok := false
+	var err error
+	if ready {
+		bars, ok, err = p.symbolBarsFromCache(manifest, code, end)
+		if err != nil {
+			slog.Warn("按股票日线缓存读取失败，退回直读", "code", code, "err", err)
+			ok = false
+		}
 	}
 	if !ok {
 		bars, err = p.lake.DailyBarsInRange([]string{code}, int64(start), int64(end))

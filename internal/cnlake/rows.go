@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -188,6 +189,70 @@ func LakeSymbol(code string) string {
 // 分区裁剪
 // ---------------------------------------------------------------------------
 
+// partitionValue 取分区目录的值。
+//
+// 两代布局都支持：
+//
+//	trade_date=2025-03-14   → ("2025-03-14", true)   旧布局
+//	2025-03-14              → ("2025-03-14", true)   0.25 湖（分区名不带前缀）
+//	_mixed                  → ("", false)            特殊目录，按文件索引处理
+func partitionValue(name string) (string, bool) {
+	if _, v, ok := strings.Cut(name, "="); ok {
+		return v, v != ""
+	}
+	if len(name) >= 4 && isDigits(name[:4]) {
+		return name, true
+	}
+	return "", false
+}
+
+func isDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
+// barePartitionKeys 记录 0.25 湖里无前缀分区的字段名。
+// 旧布局目录名带 `report_period=` 等前缀，服务层（finance.go）靠 Key 区分报告期；
+// 0.25 的分区名只剩值，这里按数据集补回字段名，避免把报告期误标成交易日。
+var barePartitionKeys = map[string]string{
+	"financial_statement_items":    "report_period",
+	"earnings_disclosure_schedule": "report_period",
+	"share_structure":              "report_period",
+	"top_holders":                  "report_period",
+	"industry_members":             "as_of_date",
+	"sector_members":               "as_of_date",
+	"corporate_actions":            "ex_date",
+}
+
+// partitionKeyValue 返回分区字段名与值，供状态页展示。
+func partitionKeyValue(name string) (string, string) {
+	if k, v, ok := strings.Cut(name, "="); ok {
+		return k, v
+	}
+	if len(name) >= 4 && isDigits(name[:4]) {
+		return "trade_date", name
+	}
+	return "", ""
+}
+
+// partitionKeyValueFor 在 partitionKeyValue 基础上，为无前缀分区补上数据集对应的字段名。
+func partitionKeyValueFor(dataset, name string) (string, string) {
+	key, value := partitionKeyValue(name)
+	if key == "" && value == "" {
+		return "", ""
+	}
+	if !strings.Contains(name, "=") {
+		if known, ok := barePartitionKeys[dataset]; ok {
+			key = known
+		}
+	}
+	return key, value
+}
+
 // partitionYear 从文件相对路径里取出分区年份。
 // 数据湖的分区值无论粒度是年/季/月/日都以年份开头（2025、2025Q4、2025-03、2025-03-14），
 // 所以取前 4 位数字即可，不需要知道具体粒度。
@@ -198,8 +263,8 @@ func partitionYear(datasetDir, path string) (int, bool) {
 		return 0, false
 	}
 	for _, segment := range strings.Split(filepath.ToSlash(rel), "/") {
-		_, value, found := strings.Cut(segment, "=")
-		if !found {
+		value, ok := partitionValue(segment)
+		if !ok {
 			continue
 		}
 		if len(value) < 4 {
@@ -237,9 +302,25 @@ func (l *Lake) FilesForYears(name string, startYear, endYear int) []string {
 		return all
 	}
 	dir := l.DatasetDir(name)
+	// 0.25 湖的 _mixed：文件名不带日期，用索引折算年份。
+	// daily_bars 已有更细的"日期→文件"索引，直接复用；其它数据集按需建年份索引。
+	var mixedYears map[string]int
+	if name == "daily_bars" {
+		mixedYears = make(map[string]int)
+		for _, day := range l.mixedDays() {
+			mixedYears[day.path] = int(day.date / 10000)
+		}
+	} else {
+		mixedYears = l.mixedFileYears(name)
+	}
 	out := make([]string, 0, len(all))
 	for _, path := range all {
 		year, partitioned := partitionYear(dir, path)
+		if !partitioned {
+			if y, ok := mixedYears[path]; ok {
+				year, partitioned = y, true
+			}
+		}
 		if !partitioned {
 			out = append(out, path)
 			continue
@@ -506,10 +587,14 @@ func (l *Lake) DailyBarsMulti(codes []string, startYear, endYear int) ([]BarRow,
 	for _, code := range codes {
 		want[BareSymbol(code)] = struct{}{}
 	}
-	return readTyped(l.FilesForYears("daily_bars", startYear, endYear), func(row *BarRow) bool {
+	rows, err := readTyped(l.FilesForYears("daily_bars", startYear, endYear), func(row *BarRow) bool {
 		_, ok := want[BareSymbol(row.Symbol)]
 		return ok
 	})
+	if err != nil {
+		return nil, err
+	}
+	return dedupeBars(rows, l.overlapDates()), nil
 }
 
 // ValuationsMulti 一次读出多只股票的估值指标。
@@ -555,8 +640,12 @@ func (l *Lake) DailyBars(code string, startYear, endYear int) ([]BarRow, error) 
 	rows, err := readTyped(l.FilesForYears("daily_bars", startYear, endYear), func(row *BarRow) bool {
 		return BareSymbol(row.Symbol) == bare
 	})
+	if err != nil {
+		return nil, err
+	}
+	rows = dedupeBars(rows, l.overlapDates())
 	sort.Slice(rows, func(i, j int) bool { return rows[i].TradeDate < rows[j].TradeDate })
-	return rows, err
+	return rows, nil
 }
 
 // DailyBarsInRange 读 [startDate, endDate]（YYYYMMDD）区间内的日线。
@@ -589,6 +678,15 @@ func (l *Lake) DailyBarsInRange(codes []string, startDate, endDate int64) ([]Bar
 	}
 
 	rows, err := readTyped(files, func(row *BarRow) bool {
+		if startDate > 0 || endDate > 0 {
+			date := row.Date()
+			if startDate > 0 && date < startDate {
+				return false
+			}
+			if endDate > 0 && date > endDate {
+				return false
+			}
+		}
 		if all {
 			return true
 		}
@@ -598,6 +696,7 @@ func (l *Lake) DailyBarsInRange(codes []string, startDate, endDate int64) ([]Bar
 	if err != nil {
 		return nil, err
 	}
+	rows = dedupeBars(rows, l.overlapInRange(startDate, endDate))
 	sort.Slice(rows, func(i, j int) bool {
 		if rows[i].TradeDate != rows[j].TradeDate {
 			return rows[i].TradeDate < rows[j].TradeDate
@@ -638,6 +737,15 @@ func (l *Lake) DailyBarsInRangeEach(ctx context.Context, codes []string, startDa
 	}
 
 	keep := func(row *BarRow) bool {
+		if startDate > 0 || endDate > 0 {
+			date := row.Date()
+			if startDate > 0 && date < startDate {
+				return false
+			}
+			if endDate > 0 && date > endDate {
+				return false
+			}
+		}
 		if all {
 			return true
 		}
@@ -646,8 +754,19 @@ func (l *Lake) DailyBarsInRangeEach(ctx context.Context, codes []string, startDa
 	}
 
 	// 每行立即回调，峰值只有"一个文件的批缓冲 × 并发数"，与区间长度无关。
+	overlap := l.overlapInRange(startDate, endDate)
+	var seen sync.Map
 	var mu sync.Mutex
 	emit := func(row *BarRow) {
+		if len(overlap) > 0 {
+			date := row.Date()
+			if overlap[date] {
+				key := BareSymbol(row.Symbol) + "|" + strconv.FormatInt(date, 10)
+				if _, loaded := seen.LoadOrStore(key, struct{}{}); loaded {
+					return
+				}
+			}
+		}
 		mu.Lock()
 		each(*row)
 		mu.Unlock()
@@ -734,11 +853,11 @@ func (l *Lake) filesForDateRange(startDate, endDate int64) ([]string, error) {
 	out := make([]string, 0, len(entries))
 	unparsed := make([]string, 0, 4)
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		if !entry.IsDir() || entry.Name() == "_mixed" {
 			continue
 		}
 		name := entry.Name()
-		if !strings.HasPrefix(name, "trade_date=") {
+		if _, ok := partitionValue(name); !ok {
 			continue
 		}
 		first, last, ok := partitionInterval(name)
@@ -759,6 +878,17 @@ func (l *Lake) filesForDateRange(startDate, endDate int64) ([]string, error) {
 			return nil, err
 		}
 		out = append(out, files...)
+	}
+	// 0.25 湖：_mixed 一天一个文件。与月份分区重叠的日期两份都读，
+	// 由调用方按 (代码, 日期) 去重（逻辑数据集是并集）。
+	for _, day := range l.mixedDays() {
+		if startDate > 0 && day.date < startDate {
+			continue
+		}
+		if endDate > 0 && day.date > endDate {
+			continue
+		}
+		out = append(out, day.path)
 	}
 
 	// 仍有无法识别的分区名 → 只能退回"全取"（正确但慢）。
@@ -846,8 +976,8 @@ func (l *Lake) DailyPartitionDate(path string) int64 {
 		return 0
 	}
 	for _, segment := range strings.Split(filepath.ToSlash(rel), "/") {
-		_, value, found := strings.Cut(segment, "=")
-		if !found {
+		value, ok := partitionValue(segment)
+		if !ok {
 			continue
 		}
 		raw := strings.ReplaceAll(value, "-", "")
@@ -1107,8 +1237,24 @@ func (l *Lake) AdjFactors(code string) ([]AdjFactorRow, error) {
 	rows, err := readTyped(l.DatasetFiles("adj_factors"), func(row *AdjFactorRow) bool {
 		return BareSymbol(row.Symbol) == bare
 	})
+	if err != nil {
+		return nil, err
+	}
+	// 0.25 湖的月份分区与 _mixed 有重叠：同一 (日期, 口径) 会出现两行（值一致），
+	// 按主键去重，避免复权序列在同一交易日出现两个因子。
+	seen := make(map[string]struct{}, len(rows))
+	out := rows[:0]
+	for _, row := range rows {
+		key := strconv.Itoa(int(row.TradeDate)) + "|" + row.AdjustType
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, row)
+	}
+	rows = out
 	sort.Slice(rows, func(i, j int) bool { return rows[i].TradeDate < rows[j].TradeDate })
-	return rows, err
+	return rows, nil
 }
 
 // FundFlows 读取某只股票的资金流，按日期升序。
@@ -1322,6 +1468,394 @@ func (l *Lake) LatestTradeDate() (int64, error) {
 	return l.latestDateFromPartitions()
 }
 
+// dateOnly 只读 trade_date 一列，用于建"文件→日期"索引。
+type dateOnly struct {
+	TradeDate int32 `parquet:"trade_date,date"`
+}
+
+// mixedDay 是 daily_bars/_mixed 下的一个文件及其交易日。
+type mixedDay struct {
+	date int64
+	path string
+}
+
+// mixedCacheEntry / mixedCacheFile 是 _mixed 日期索引的磁盘缓存。
+// 6,000+ 个 parquet footer 每次进程启动都读一遍要 0.5 秒左右；缓存后降到毫秒级。
+type mixedCacheEntry struct {
+	Name string `json:"name"`
+	Date int64  `json:"date"`
+}
+
+type mixedCacheFile struct {
+	Dir    string            `json:"dir"`
+	DirMod int64             `json:"dirMod"`
+	Count  int               `json:"count"`
+	Files  []mixedCacheEntry `json:"files"`
+}
+
+func mixedCachePath(dir string) string {
+	base, err := os.UserCacheDir()
+	if err != nil || base == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(dir))
+	return filepath.Join(base, "freeStock", "mixed-index-"+hex.EncodeToString(sum[:6])+".json")
+}
+
+func loadMixedCache(dir string, info os.FileInfo, count int) ([]mixedDay, bool) {
+	path := mixedCachePath(dir)
+	if path == "" {
+		return nil, false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	var cached mixedCacheFile
+	if json.Unmarshal(data, &cached) != nil || cached.Dir != dir ||
+		cached.DirMod != info.ModTime().UnixNano() || cached.Count != count {
+		return nil, false
+	}
+	out := make([]mixedDay, 0, len(cached.Files))
+	for _, file := range cached.Files {
+		out = append(out, mixedDay{date: file.Date, path: filepath.Join(dir, file.Name)})
+	}
+	return out, true
+}
+
+func saveMixedCache(dir string, info os.FileInfo, days []mixedDay) {
+	path := mixedCachePath(dir)
+	if path == "" {
+		return
+	}
+	cached := mixedCacheFile{Dir: dir, DirMod: info.ModTime().UnixNano(), Count: len(days)}
+	cached.Files = make([]mixedCacheEntry, 0, len(days))
+	for _, day := range days {
+		cached.Files = append(cached.Files, mixedCacheEntry{Name: filepath.Base(day.path), Date: day.date})
+	}
+	data, err := json.Marshal(cached)
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, path)
+}
+
+// mixedFileYears 返回某数据集 _mixed 目录下 "文件 → 年份" 的索引（缓存）。
+//
+// valuation_metrics、adj_factors 等数据集也有 _mixed：文件名是哈希、不含日期，
+// 按年查询时不能像分区目录那样从路径取年份，只能读 footer 的 trade_date 统计。
+func (l *Lake) mixedFileYears(name string) map[string]int {
+	dir := filepath.Join(l.DatasetDir(name), "_mixed")
+	info, err := os.Stat(dir)
+	if err != nil {
+		return nil
+	}
+	l.mixedYearMu.Lock()
+	if cached, ok := l.mixedYearCache[name]; ok && l.mixedYearMod[name].Equal(info.ModTime()) {
+		out := make(map[string]int, len(cached))
+		for k, v := range cached {
+			out[k] = v
+		}
+		l.mixedYearMu.Unlock()
+		return out
+	}
+	l.mixedYearMu.Unlock()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	paths := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".parquet") {
+			paths = append(paths, filepath.Join(dir, entry.Name()))
+		}
+	}
+	out := make(map[string]int, len(paths))
+	var mu sync.Mutex
+	workers := lakeReadWorkers(len(paths))
+	jobs := make(chan string)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for path := range jobs {
+				if date, ok := parquetFileDate(path); ok {
+					mu.Lock()
+					out[path] = int(date / 10000)
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+	for _, path := range paths {
+		jobs <- path
+	}
+	close(jobs)
+	wg.Wait()
+
+	l.mixedYearMu.Lock()
+	l.mixedYearCache[name] = out
+	l.mixedYearMod[name] = info.ModTime()
+	l.mixedYearMu.Unlock()
+	return out
+}
+
+// mixedDays 返回 _mixed 目录的"日期 → 文件"索引（按日期升序）。
+//
+// 0.25 湖把历史行情放进 `_mixed/`：一天一个 parquet，文件名是内容哈希、不带日期。
+// 索引只读 parquet footer 的 trade_date 统计（每个文件几 KB），6,000+ 文件约 1~2 秒，
+// 结果按目录 mtime 缓存。
+func (l *Lake) mixedDays() []mixedDay {
+	dir := filepath.Join(l.DatasetDir("daily_bars"), "_mixed")
+	info, err := os.Stat(dir)
+	if err != nil {
+		return nil
+	}
+	l.barDatesMu.Lock()
+	if l.mixedLoaded && l.mixedDirMod.Equal(info.ModTime()) {
+		out := append([]mixedDay(nil), l.mixedIdx...)
+		l.barDatesMu.Unlock()
+		return out
+	}
+	l.barDatesMu.Unlock()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	out := make([]mixedDay, 0, len(entries))
+	// 6,000+ 个文件串行读 footer 约 1.7 秒；并行读降到几百毫秒。
+	// 文件互不依赖，读失败就跳过（正在写入的半截文件由 parquetFileDate 兜住）。
+	paths := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".parquet") {
+			continue
+		}
+		paths = append(paths, filepath.Join(dir, entry.Name()))
+	}
+	if cached, ok := loadMixedCache(dir, info, len(paths)); ok {
+		l.barDatesMu.Lock()
+		l.mixedIdx = cached
+		l.mixedLoaded = true
+		l.mixedDirMod = info.ModTime()
+		l.barDatesMu.Unlock()
+		return append([]mixedDay(nil), cached...)
+	}
+	workers := lakeReadWorkers(len(paths))
+	jobs := make(chan string)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for path := range jobs {
+				if date, ok := parquetFileDate(path); ok {
+					mu.Lock()
+					out = append(out, mixedDay{date: date, path: path})
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+	for _, path := range paths {
+		jobs <- path
+	}
+	close(jobs)
+	wg.Wait()
+	sort.Slice(out, func(i, j int) bool { return out[i].date < out[j].date })
+	saveMixedCache(dir, info, out)
+
+	l.barDatesMu.Lock()
+	l.mixedIdx = out
+	l.mixedLoaded = true
+	l.mixedDirMod = info.ModTime()
+	l.barDatesMu.Unlock()
+	return append([]mixedDay(nil), out...)
+}
+
+// parquetFileDate 读一个 parquet 文件的 trade_date 最小值（_mixed 的文件一天一个）。
+func parquetFileDate(path string) (int64, bool) {
+	if handle, err := openParquet(path); err == nil {
+		for _, group := range handle.file.Metadata().RowGroups {
+			for _, column := range group.Columns {
+				meta := column.MetaData
+				if len(meta.PathInSchema) == 0 || meta.PathInSchema[len(meta.PathInSchema)-1] != "trade_date" {
+					continue
+				}
+				raw := meta.Statistics.MinValue
+				if len(raw) < 4 {
+					raw = meta.Statistics.Min
+				}
+				if len(raw) >= 4 {
+					date := daysToDate(int32(binary.LittleEndian.Uint32(raw[:4])))
+					_ = handle.Close()
+					return date, true
+				}
+			}
+		}
+		_ = handle.Close()
+	}
+	rows, err := parquet.ReadFile[dateOnly](path)
+	if err != nil || len(rows) == 0 {
+		return 0, false
+	}
+	best := int64(1 << 62)
+	for _, row := range rows {
+		if d := daysToDate(row.TradeDate); d > 0 && d < best {
+			best = d
+		}
+	}
+	if best == int64(1<<62) {
+		return 0, false
+	}
+	return best, true
+}
+
+// coveredDailyDates 返回"已被非 _mixed 分区覆盖"的交易日。
+//
+// 0.25 湖里 _mixed 与当期月份分区可能重叠（例如 2026-11-12..16 同时出现在
+// _mixed 和 2026-11）。月份分区是当前发布版本，读取时优先它，_mixed 只补缺口，
+// 否则同一行会被读两遍。
+func (l *Lake) coveredDailyDates() map[int64]bool {
+	dir := l.DatasetDir("daily_bars")
+	info, err := os.Stat(dir)
+	if err != nil {
+		return nil
+	}
+	l.barDatesMu.Lock()
+	if l.coveredLoaded && l.coveredDirMod.Equal(info.ModTime()) && time.Since(l.coveredAt) <= datasetFilesTTL {
+		out := make(map[int64]bool, len(l.coveredDates))
+		for k := range l.coveredDates {
+			out[k] = true
+		}
+		l.barDatesMu.Unlock()
+		return out
+	}
+	l.barDatesMu.Unlock()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	out := make(map[int64]bool, 256)
+	for _, entry := range entries {
+		if !entry.IsDir() || entry.Name() == "_mixed" {
+			continue
+		}
+		if _, ok := partitionValue(entry.Name()); !ok {
+			continue
+		}
+		first, last, ok := partitionInterval(entry.Name())
+		if !ok {
+			continue
+		}
+		if first == last {
+			out[first] = true
+			continue
+		}
+		files, _ := filepath.Glob(filepath.Join(dir, entry.Name(), "*.parquet"))
+		for _, file := range files {
+			rows, err := parquet.ReadFile[dateOnly](file)
+			if err != nil {
+				continue
+			}
+			for _, row := range rows {
+				if d := daysToDate(row.TradeDate); d > 0 {
+					out[d] = true
+				}
+			}
+		}
+	}
+	l.barDatesMu.Lock()
+	l.coveredDates = out
+	l.coveredLoaded = true
+	l.coveredDirMod = info.ModTime()
+	l.coveredAt = time.Now()
+	l.barDatesMu.Unlock()
+	return out
+}
+
+// overlapDates 返回 _mixed 与月份分区同时包含的交易日。
+//
+// 这些日期的行在两处都有（月份是 _mixed 的严格子集，值一致），读取时要并集去重，
+// 不能简单"月份优先"——月份里少了约 360 只股票/天。
+func (l *Lake) overlapDates() map[int64]bool {
+	l.barDatesMu.Lock()
+	if l.overlapLoaded && time.Since(l.overlapAt) <= datasetFilesTTL {
+		out := make(map[int64]bool, len(l.overlapSet))
+		for k := range l.overlapSet {
+			out[k] = true
+		}
+		l.barDatesMu.Unlock()
+		return out
+	}
+	l.barDatesMu.Unlock()
+
+	covered := l.coveredDailyDates()
+	out := map[int64]bool{}
+	for _, day := range l.mixedDays() {
+		if covered[day.date] {
+			out[day.date] = true
+		}
+	}
+	l.barDatesMu.Lock()
+	l.overlapSet = out
+	l.overlapLoaded = true
+	l.overlapAt = time.Now()
+	l.barDatesMu.Unlock()
+	return out
+}
+
+// overlapInRange 只在查询区间真的覆盖重叠日期时返回 overlap 集合，
+// 避免历史区间/未来区间为每一行做一次 map 查询。
+func (l *Lake) overlapInRange(startDate, endDate int64) map[int64]bool {
+	all := l.overlapDates()
+	if len(all) == 0 {
+		return nil
+	}
+	for date := range all {
+		if startDate > 0 && date < startDate {
+			continue
+		}
+		if endDate > 0 && date > endDate {
+			continue
+		}
+		return all
+	}
+	return nil
+}
+
+// dedupeBars 按 (代码, 日期) 去掉重叠分区的重复行（只对 overlap 里的日期生效）。
+func dedupeBars(rows []BarRow, overlap map[int64]bool) []BarRow {
+	if len(overlap) == 0 || len(rows) == 0 {
+		return rows
+	}
+	seen := make(map[string]struct{}, 1024)
+	out := rows[:0]
+	for _, row := range rows {
+		date := row.Date()
+		if overlap[date] {
+			key := BareSymbol(row.Symbol) + "|" + strconv.FormatInt(date, 10)
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
 // barPartitionDir 是 daily_bars 下的一个分区目录。
 type barPartitionDir struct {
 	name string // trade_date=2026-11
@@ -1359,7 +1893,10 @@ func (l *Lake) barPartitionDirs() []barPartitionDir {
 	}
 	out := make([]barPartitionDir, 0, len(entries))
 	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "trade_date=") {
+		if !entry.IsDir() || entry.Name() == "_mixed" {
+			continue
+		}
+		if _, ok := partitionValue(entry.Name()); !ok {
 			continue
 		}
 		out = append(out, barPartitionDir{name: entry.Name(), path: filepath.Join(root, entry.Name())})
@@ -1410,7 +1947,8 @@ func (l *Lake) latestDateFromPartitions() (int64, error) {
 	l.barDatesMu.Unlock()
 
 	dirs := l.barPartitionDirs()
-	if len(dirs) == 0 {
+	mixed := l.mixedDays()
+	if len(dirs) == 0 && len(mixed) == 0 {
 		return 0, fmt.Errorf("数据湖的 daily_bars 没有任何分区，请确认已同步")
 	}
 	dayBest := int64(0)
@@ -1442,6 +1980,12 @@ func (l *Lake) latestDateFromPartitions() (int64, error) {
 		key.WriteString(dir.name)
 		key.WriteString(":")
 		key.WriteString(filesFingerprint(l.parquetFilesIn(dir.path)))
+	}
+	key.WriteString("|mixed:")
+	key.WriteString(strconv.Itoa(len(mixed)))
+	if len(mixed) > 0 {
+		key.WriteString(":")
+		key.WriteString(strconv.FormatInt(mixed[len(mixed)-1].date, 10))
 	}
 	cacheKey := key.String()
 
@@ -1487,6 +2031,9 @@ func (l *Lake) latestDateFromPartitions() (int64, error) {
 		}
 		// 当期分区已经处理过：更早的分区不可能更新，停止。
 		break
+	}
+	if len(mixed) > 0 && mixed[len(mixed)-1].date > best {
+		best = mixed[len(mixed)-1].date
 	}
 	if best == 0 {
 		return 0, fmt.Errorf("数据湖的 daily_bars 分区里没有可用的行情日期，请确认已同步")
@@ -1655,7 +2202,7 @@ func (l *Lake) BarPartitionDates() ([]int64, error) {
 		dirMod = info.ModTime()
 	}
 	l.barDatesMu.Lock()
-	if l.barDatesLoaded && len(l.barDates) > 0 && l.barDatesDirMod.Equal(dirMod) {
+	if l.barDatesLoaded && len(l.barDates) > 0 && l.barDatesDirMod.Equal(dirMod) && time.Since(l.barDatesAt) <= datasetFilesTTL {
 		out := make([]int64, len(l.barDates))
 		copy(out, l.barDates)
 		l.barDatesMu.Unlock()
@@ -1695,7 +2242,7 @@ func (l *Lake) BarPartitionDates() ([]int64, error) {
 	// 请求直接超时（前端只看到 "Failed to fetch"）。
 	// "最新交易日"现在由 LatestTradeDate 用 parquet footer 统计回答（毫秒级），
 	// 这里不需要再为"原地重写"负责。
-	if l.barDatesLoaded && len(l.barDates) > 0 && l.barDatesDirMod.Equal(dirMod) {
+	if l.barDatesLoaded && len(l.barDates) > 0 && l.barDatesDirMod.Equal(dirMod) && time.Since(l.barDatesAt) <= datasetFilesTTL {
 		out := make([]int64, len(l.barDates))
 		copy(out, l.barDates)
 		l.barDatesMu.Unlock()
@@ -1703,37 +2250,55 @@ func (l *Lake) BarPartitionDates() ([]int64, error) {
 	}
 	l.barDatesMu.Unlock()
 
-	fromNames := make([]int64, 0, len(entries))
-	var others []string
+	// 分区名直接给日期（旧布局 trade_date=2016-01-04 / 0.25 布局 2016-01-04），
+	// 粗粒度分区（2026-11 / 2026 / 2026Q4）的实际日期从 coveredDailyDates 取。
+	covered := l.coveredDailyDates()
+	dates := make(map[int64]struct{}, len(entries))
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		if !entry.IsDir() || entry.Name() == "_mixed" {
 			continue
 		}
 		name := entry.Name()
-		const prefix = "trade_date="
-		if !strings.HasPrefix(name, prefix) {
+		if _, ok := partitionValue(name); !ok {
 			continue
 		}
-		raw := strings.ReplaceAll(strings.TrimPrefix(name, prefix), "-", "")
-		if len(raw) == 8 {
-			if date, err := strconv.ParseInt(raw, 10, 64); err == nil && date > 0 {
-				fromNames = append(fromNames, date)
-				continue
+		first, last, ok := partitionInterval(name)
+		if !ok {
+			continue
+		}
+		if first == last {
+			dates[first] = struct{}{}
+			continue
+		}
+		for d := range covered {
+			if d >= first && d <= last {
+				dates[d] = struct{}{}
 			}
 		}
-		others = append(others, name)
 	}
-	if len(fromNames) > 0 && len(others) == 0 {
-		sort.Slice(fromNames, func(i, j int) bool { return fromNames[i] < fromNames[j] })
+	// 0.25 湖的历史行情在 _mixed（一天一个文件）；已被月份分区覆盖的日期跳过。
+	for _, day := range l.mixedDays() {
+		if covered[day.date] {
+			continue
+		}
+		dates[day.date] = struct{}{}
+	}
+	if len(dates) > 0 {
+		out := make([]int64, 0, len(dates))
+		for d := range dates {
+			out = append(out, d)
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
 		l.barDatesMu.Lock()
-		l.barDates = fromNames
+		l.barDates = out
 		l.barDatesLoaded = true
 		l.barDatesDirMod = dirMod
+		l.barDatesAt = time.Now()
 		l.barDatesMu.Unlock()
-		return fromNames, nil
+		return out, nil
 	}
 
-	// 分区名不是日期 → 读实际内容
+	// 没有任何可解析的分区名（极端布局）→ 读实际内容
 	if err := l.ensureDailyBarDates(); err != nil {
 		return nil, err
 	}
@@ -1782,6 +2347,7 @@ func (l *Lake) ensureDailyBarDates() error {
 	l.barDates = dates
 	l.barDatesLoaded = true
 	l.barDatesDirMod = dirMod
+	l.barDatesAt = time.Now()
 	l.barDatesMu.Unlock()
 	return nil
 }
