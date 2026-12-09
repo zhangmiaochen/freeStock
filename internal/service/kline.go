@@ -226,6 +226,28 @@ func (s *StockService) cachedUniverse() *StockUniverse {
 	return nil
 }
 
+// dedupeSearchEntries 按代码去重：搜索索引可能由多份 instruments 快照或
+// 股票列表合并而来，同一代码出现多次会让下拉框重复。
+func dedupeSearchEntries(entries []searchEntry) []searchEntry {
+	if len(entries) == 0 {
+		return entries
+	}
+	seen := make(map[string]struct{}, len(entries))
+	out := entries[:0]
+	for _, entry := range entries {
+		key := entry.code
+		if entry.isIndex {
+			key = strings.ToUpper(key)
+		}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, entry)
+	}
+	return out
+}
+
 // searchEntriesLite 只从 instruments 构建搜索索引（不取任何行情）。
 //
 // 为什么单独一条：SearchStocks 被搜索框逐字调用，而"带行情的全量列表"冷启动要
@@ -261,11 +283,11 @@ func (s *StockService) searchEntriesLite() []searchEntry {
 			marketCN: market.NameOf(key),
 		})
 	}
-	s.liteIdx = index
+	s.liteIdx = dedupeSearchEntries(index)
 	s.liteAt = time.Now()
 	slog.Info("搜索索引已构建（轻量：只有标的与名称，不取行情）",
-		"entries", len(index), "elapsed", time.Since(started).Round(time.Millisecond).String())
-	return index
+		"entries", len(s.liteIdx), "elapsed", time.Since(started).Round(time.Millisecond).String())
+	return s.liteIdx
 }
 
 // searchIndex 依据当前股票列表构建（并缓存）带行情的搜索索引。
@@ -293,10 +315,10 @@ func (s *StockService) searchIndex(universe *StockUniverse) []searchEntry {
 		})
 	}
 
-	s.searchIdx = index
+	s.searchIdx = dedupeSearchEntries(index)
 	s.indexLoadedAt = universe.LoadedAt
-	slog.Info("搜索索引已构建", "entries", len(index), "elapsed", time.Since(started).Round(time.Millisecond).String())
-	return index
+	slog.Info("搜索索引已构建", "entries", len(s.searchIdx), "elapsed", time.Since(started).Round(time.Millisecond).String())
+	return s.searchIdx
 }
 
 // matchScore 计算匹配分与命中方式，0 表示不匹配。

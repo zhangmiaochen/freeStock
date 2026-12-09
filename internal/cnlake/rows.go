@@ -626,6 +626,24 @@ func (l *Lake) Instruments() ([]InstrumentRow, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 0.27 的 instruments 每次发布是一份完整快照，目录里会同时留多份文件；
+	// 直接并集会把同一代码返回多次（搜索框一个股票出现两三次）。
+	// 按代码去重，保留先读到的一份（快照内容一致）。
+	seen := make(map[string]struct{}, len(rows))
+	unique := rows[:0]
+	for _, row := range rows {
+		code := BareSymbol(row.Symbol)
+		if code == "" {
+			unique = append(unique, row)
+			continue
+		}
+		if _, dup := seen[code]; dup {
+			continue
+		}
+		seen[code] = struct{}{}
+		unique = append(unique, row)
+	}
+	rows = unique
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Symbol < rows[j].Symbol })
 
 	l.mu.Lock()
@@ -754,18 +772,13 @@ func (l *Lake) DailyBarsInRangeEach(ctx context.Context, codes []string, startDa
 	}
 
 	// 每行立即回调，峰值只有"一个文件的批缓冲 × 并发数"，与区间长度无关。
-	overlap := l.overlapInRange(startDate, endDate)
+	// 同一 (代码, 日期) 在多份发布文件里可能重复，这里统一按主键去重。
 	var seen sync.Map
 	var mu sync.Mutex
 	emit := func(row *BarRow) {
-		if len(overlap) > 0 {
-			date := row.Date()
-			if overlap[date] {
-				key := BareSymbol(row.Symbol) + "|" + strconv.FormatInt(date, 10)
-				if _, loaded := seen.LoadOrStore(key, struct{}{}); loaded {
-					return
-				}
-			}
+		key := BareSymbol(row.Symbol) + "|" + strconv.FormatInt(row.Date(), 10)
+		if _, loaded := seen.LoadOrStore(key, struct{}{}); loaded {
+			return
 		}
 		mu.Lock()
 		each(*row)
@@ -900,7 +913,15 @@ func (l *Lake) filesForDateRange(startDate, endDate int64) ([]string, error) {
 		out = append(out, l.DatasetFiles("daily_bars")...)
 	}
 
-	sort.Strings(out)
+	// 同一分区里多份发布文件时，`part-merged`（当前整合版）优先；
+	// 重叠日期由调用方按 (代码, 日期) 去重，保留先读到的行。
+	sort.SliceStable(out, func(i, j int) bool {
+		ri, rj := barFileRank(out[i]), barFileRank(out[j])
+		if ri != rj {
+			return ri < rj
+		}
+		return out[i] < out[j]
+	})
 	return out, nil
 }
 
@@ -1835,22 +1856,24 @@ func (l *Lake) overlapInRange(startDate, endDate int64) map[int64]bool {
 	return nil
 }
 
-// dedupeBars 按 (代码, 日期) 去掉重叠分区的重复行（只对 overlap 里的日期生效）。
+// dedupeBars 按 (代码, 日期) 去掉重复行。
+//
+// 0.27 的分区目录里可能同时留多份发布文件（part-merged + 增量），同一
+// (代码, 日期) 会出现多行；逻辑数据集只保留一行。这里统一去重，保留
+// 先读到的行（文件顺序由 barFileRank 保证 part-merged 在前）。
 func dedupeBars(rows []BarRow, overlap map[int64]bool) []BarRow {
-	if len(overlap) == 0 || len(rows) == 0 {
+	if len(rows) == 0 {
 		return rows
 	}
-	seen := make(map[string]struct{}, 1024)
+	seen := make(map[string]struct{}, len(rows))
 	out := rows[:0]
 	for _, row := range rows {
 		date := row.Date()
-		if overlap[date] {
-			key := BareSymbol(row.Symbol) + "|" + strconv.FormatInt(date, 10)
-			if _, dup := seen[key]; dup {
-				continue
-			}
-			seen[key] = struct{}{}
+		key := BareSymbol(row.Symbol) + "|" + strconv.FormatInt(date, 10)
+		if _, dup := seen[key]; dup {
+			continue
 		}
+		seen[key] = struct{}{}
 		out = append(out, row)
 	}
 	return out

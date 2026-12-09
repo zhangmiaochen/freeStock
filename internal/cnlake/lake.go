@@ -297,7 +297,16 @@ func (l *Lake) DatasetFiles(name string) []string {
 		}
 		return nil
 	})
-	sort.Strings(found)
+	// 0.27 的分区目录里会同时留多份发布文件：`part-merged.*` 是整合后的
+	// 当前版本，`part-<hash>.<hash>` 是更早的增量版本；逻辑数据集以
+	// `part-merged` 为准。读取端按"先读到者胜"去重，所以把它排在最前。
+	sort.SliceStable(found, func(i, j int) bool {
+		ri, rj := barFileRank(found[i]), barFileRank(found[j])
+		if ri != rj {
+			return ri < rj
+		}
+		return found[i] < found[j]
+	})
 
 	l.mu.Lock()
 	l.files[name] = found
@@ -305,6 +314,23 @@ func (l *Lake) DatasetFiles(name string) []string {
 	l.filesSeen[name] = time.Now()
 	l.mu.Unlock()
 	return found
+}
+
+// isMixedPath 判断文件是否位于数据集的 `_mixed/` 目录下。
+func isMixedPath(path string) bool {
+	return strings.Contains(filepath.ToSlash(path), "/_mixed/")
+}
+
+// barFileRank 决定同一分区里多份发布文件的读取优先级：
+// `part-merged.*`（整合后的当前版本）在前，`_mixed` 次之，其余增量文件最后。
+func barFileRank(path string) int {
+	if strings.HasPrefix(filepath.Base(path), "part-merged") {
+		return 0
+	}
+	if isMixedPath(path) {
+		return 1
+	}
+	return 2
 }
 
 // InvalidateDatasetFiles 丢弃"数据湖有哪些文件/哪些分区"的缓存。
