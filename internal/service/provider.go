@@ -603,7 +603,8 @@ func (p *lakeProvider) symbolCacheState() (cnlake.SymbolBarsManifest, bool, bool
 	// 这是"缓存里永远是最新的"所付的钱：K 线首开因此从 25ms 变成 ~70ms。
 	// 只校验**构建时那些文件**是否还在、大小/mtime 是否没变：
 	// LatestDate 之后新增的文件（新交易日）不算历史变化，新日子由 tail 现读；
-	// 已有文件被改写/删除才回退直读。
+	// 已有文件被改写/删除才回退直读。新增文件会让 covered=false 触发后台重建，
+	// 这里不再重复算一遍全量 SourceSignature，省 ~60ms。
 	current, err := p.lake.FileFingerprints()
 	if err != nil {
 		slog.Warn("计算数据湖文件指纹失败，本次不用缓存", "err", err)
@@ -614,13 +615,6 @@ func (p *lakeProvider) symbolCacheState() (cnlake.SymbolBarsManifest, bool, bool
 		if current[path] != fingerprint {
 			trusted = false
 			break
-		}
-	}
-
-	// 完整指纹变了（新增文件）→ 后台重建；但历史没变时本次仍用缓存。
-	if trusted {
-		if full, fullErr := p.lake.SourceSignature(manifest.SourceThrough); fullErr == nil && full != manifest.Signature {
-			p.triggerSymbolBuild()
 		}
 	}
 	return manifest, trusted, covered
