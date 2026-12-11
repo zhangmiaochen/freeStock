@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -161,6 +162,10 @@ type SymbolBarsManifest struct {
 	SourceThrough int64 `json:"sourceThrough"`
 	// Signature 是上述文件集合的 (路径, 大小, mtime) 指纹，构建开始前算好。
 	Signature string `json:"signature"`
+	// HistoryFiles 是构建时每个源文件的大小/mtime。读取时只要求**这些文件没变**：
+	// 新增文件（新交易日）不算历史变化，缓存里的旧历史仍可用，新日子由 tail 现读；
+	// 已有文件被改写/删除才说明历史变了，回退直读。
+	HistoryFiles map[string]string `json:"historyFiles"`
 	// SourceFiles 是构建时读了多少个源分区文件（用于判断"数据湖是不是换了"）。
 	SourceFiles int     `json:"sourceFiles"`
 	Symbols     int     `json:"symbols"`
@@ -351,6 +356,14 @@ func (c *SymbolBarsCache) Build(l *Lake) (SymbolBarsManifest, error) {
 	}
 	os.RemoveAll(bucketDir)
 	manifest.Symbols, manifest.Rows, manifest.LatestDate = symbols, rows, latest
+	// 记录构建时每个源文件的大小/mtime；读取时只比对这份清单，
+	// 新增文件视为"新交易日"，不让缓存整体失效。
+	if fingerprints, err := l.FileFingerprints(); err == nil {
+		manifest.HistoryFiles = fingerprints
+	} else {
+		os.RemoveAll(staging)
+		return manifest, err
+	}
 
 	// ③ 写水位 + 原子换名（换名成功后旧的才删）
 	manifest.BuiltAt = time.Now().Format(time.RFC3339)
@@ -380,6 +393,22 @@ func (c *SymbolBarsCache) Build(l *Lake) (SymbolBarsManifest, error) {
 // 解码在 worker 里并行做，**写桶串行**（一把锁）：写是顺序追加，
 // 串行既不会错乱，也不会让 64 个 writer 抢盘。
 // 内存只留"每个 worker 正在解码的那一个分区"，与总量无关。
+// symbolBuildWorkers 限制后台重建的并发：默认最多 4 个 worker，给 K 线读取和
+// 缠论分析留出 CPU（重建期读 K 线/算缠论被拖慢，主要就是重建把核占满了）。
+// FREESTOCK_SYMBOL_BUILD_WORKERS 可覆盖；设 0 或负数按默认处理。
+func symbolBuildWorkers() int {
+	if raw := strings.TrimSpace(os.Getenv("FREESTOCK_SYMBOL_BUILD_WORKERS")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			return n
+		}
+	}
+	workers := lakeReadWorkerLimit()
+	if workers > 4 {
+		workers = 4
+	}
+	return workers
+}
+
 func (c *SymbolBarsCache) bucketize(files []string, dir string) error {
 	writers := make([]*parquet.GenericWriter[BarRow], symbolBarsBuckets)
 	handles := make([]*os.File, symbolBarsBuckets)
@@ -458,7 +487,7 @@ func (c *SymbolBarsCache) bucketize(files []string, dir string) error {
 	}
 
 	// 有界并发：留一个核给 HTTP/健康检查（见 lakeReadWorkerLimit）。
-	workers := lakeReadWorkerLimit()
+	workers := symbolBuildWorkers()
 	if workers > len(files) {
 		workers = len(files)
 	}

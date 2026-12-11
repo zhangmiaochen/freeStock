@@ -40,6 +40,50 @@ type ChanlunRequest struct {
 }
 
 // ChanlunConfigInfo 是缠论配置的读取结果。
+// chanlunEntry 是缠论分析结果的缓存项。
+type chanlunEntry struct {
+	bundle *chanlun.Bundle
+	at     time.Time
+}
+
+// chanlunCacheGet / Put：只缓存"同一代码、同一级别、同一截止日、同一配置"的结果。
+func (s *StockService) chanlunCacheGet(key string) (*chanlun.Bundle, bool) {
+	s.chanMu.Lock()
+	defer s.chanMu.Unlock()
+	entry, ok := s.chanCache[key]
+	if !ok {
+		return nil, false
+	}
+	return entry.bundle, true
+}
+
+func (s *StockService) chanlunCachePut(key string, bundle *chanlun.Bundle) {
+	s.chanMu.Lock()
+	defer s.chanMu.Unlock()
+	if s.chanCache == nil {
+		s.chanCache = make(map[string]*chanlunEntry, 16)
+	}
+	// 右栏一次只显示一只，128 个已经足够；超过就整体丢弃，避免无界增长。
+	if len(s.chanCache) >= 128 {
+		s.chanCache = make(map[string]*chanlunEntry, 16)
+	}
+	s.chanCache[key] = &chanlunEntry{bundle: bundle, at: time.Now()}
+}
+
+func (s *StockService) clearChanlunCache() {
+	s.chanMu.Lock()
+	s.chanCache = nil
+	s.chanMu.Unlock()
+}
+
+// chanlunCacheKey 把影响分析结果的所有输入拼成键：
+// 代码、复权、级别、是否多级别、请求截止日、实际截止日、最后一根 K 线日期、配置。
+func chanlunCacheKey(req ChanlunRequest, cfg chanlun.Config, tradeDate, lastDate int) string {
+	return fmt.Sprintf("%s|%s|%s|%t|%d|%d|%d|%+v",
+		strings.ToUpper(strings.TrimSpace(req.Code)), req.Adjust, req.Level,
+		req.MultiLevel, req.TradeDate, tradeDate, lastDate, cfg)
+}
+
 type ChanlunConfigInfo struct {
 	Config     chanlun.Config `json:"config"`
 	Saved      bool           `json:"saved"`
@@ -65,6 +109,7 @@ func (s *StockService) SaveChanlunConfig(prefs chanlun.Config) (ChanlunConfigInf
 	}
 	sanitized := prefs.Sanitize()
 	s.cfg.SetChanlunPrefs(sanitized)
+	s.clearChanlunCache()
 	slog.Info("缠论配置已保存",
 		"minLevel", sanitized.MinLevel, "operLevel", sanitized.OperLevel,
 		"scoreThreshold", sanitized.ScoreThreshold, "volumeAux", sanitized.VolumeAux)
@@ -276,6 +321,16 @@ func (s *StockService) GetChanlunAnalysis(req ChanlunRequest) (*chanlun.Bundle, 
 		return nil, err
 	}
 
+	lastDate := 0
+	if len(daily) > 0 {
+		lastDate = daily[len(daily)-1].Date
+	}
+	cacheKey := chanlunCacheKey(req, cfg, tradeDate, lastDate)
+	if cached, ok := s.chanlunCacheGet(cacheKey); ok {
+		slog.Debug("缠论分析缓存命中", "code", req.Code, "level", level, "lastDate", lastDate)
+		return cached, nil
+	}
+
 	info := chanlun.AdaptInfo{
 		FloatMV:     floatMV,
 		Amount:      amount,
@@ -335,6 +390,7 @@ func (s *StockService) GetChanlunAnalysis(req ChanlunRequest) (*chanlun.Bundle, 
 		"strokes", len(target.Strokes), "pivots", len(target.Pivots),
 		"signals", len(target.Signals),
 		"elapsed", time.Since(started).Round(time.Millisecond).String())
+	s.chanlunCachePut(cacheKey, bundle)
 	return bundle, nil
 }
 

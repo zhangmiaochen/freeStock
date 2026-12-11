@@ -179,6 +179,11 @@ type StockService struct {
 	indexResolveMu    sync.Mutex
 	indexResolveCache map[string]string
 
+	// 缠论分析结果缓存：同一 (代码, 级别, 截止日, 配置) 重复加载右栏时直接复用，
+	// 不必每次重算 6,000+ 根 K 线的分型/笔/中枢。
+	chanMu    sync.Mutex
+	chanCache map[string]*chanlunEntry
+
 	// 搜索索引（代码/名称/拼音/首字母），随股票列表一起失效
 	indexMu       sync.Mutex
 	searchIdx     []searchEntry
@@ -326,6 +331,8 @@ func (s *StockService) InvalidateDerivedCaches() {
 	// 估值评估的数据全部来自数据湖：刚落了新数据（新财报 / 新股本 / 新除权）
 	// 之后必须整体重算，否则详情页还会沿用旧财报算出来的分位。
 	s.invalidateValuationCache()
+	// K 线右栏的缠论结果也依赖日线与配置，数据更新后一起失效。
+	s.clearChanlunCache()
 }
 
 // symbolBarsCacheRoot 返回「按股票」日线缓存的目录；拿不到配置目录时返回空（禁用缓存）。

@@ -1014,6 +1014,62 @@ func (l *Lake) DailyPartitionDate(path string) int64 {
 	return 0
 }
 
+// FileFingerprints 返回 daily_bars 每个源文件的 (大小, mtime) 指纹。
+// 读取端用它判断"构建时那些文件有没有被改写/删除"：新增文件不算历史变化。
+func (l *Lake) FileFingerprints() (map[string]string, error) {
+	files := l.DatasetFiles("daily_bars")
+	out := make(map[string]string, len(files))
+	for _, path := range files {
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, fmt.Errorf("cnlake: 统计分区文件失败：%w", err)
+		}
+		out[path] = strconv.FormatInt(info.Size(), 10) + ":" +
+			strconv.FormatInt(info.ModTime().UnixNano(), 10)
+	}
+	return out, nil
+}
+
+// HistorySignature 只指纹"能定位到具体交易日"的文件：
+//   - 日分区目录（2026-12-07）；`_mixed` 的文件按内部日期索引；
+//   - 月份/年份这种粗分区**不计入**——它们可能因为追加新一天而整文件重写，
+//     但缓存里的旧历史并没有变。粗分区变化由完整 SourceSignature 触发重建。
+func (l *Lake) HistorySignature(through int64) (string, error) {
+	files := l.DatasetFiles("daily_bars")
+	days := l.mixedDays()
+	mixed := make(map[string]int64, len(days))
+	for _, day := range days {
+		mixed[day.path] = day.date
+	}
+	hash := sha256.New()
+	var buffer []byte
+	for _, path := range files {
+		date := l.DailyPartitionDate(path)
+		if date == 0 {
+			if day, ok := mixed[path]; ok {
+				date = day
+			} else {
+				continue
+			}
+		}
+		if through > 0 && date > through {
+			continue
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			return "", fmt.Errorf("cnlake: 统计历史分区文件失败：%w", err)
+		}
+		buffer = append(buffer[:0], path...)
+		buffer = append(buffer, 0)
+		buffer = strconv.AppendInt(buffer, info.Size(), 10)
+		buffer = append(buffer, 0)
+		buffer = strconv.AppendInt(buffer, info.ModTime().UnixNano(), 10)
+		buffer = append(buffer, '\n')
+		hash.Write(buffer)
+	}
+	return hex.EncodeToString(hash.Sum(nil)[:16]), nil
+}
+
 // SourceSignature 返回"截至 through（含）的日分区"的内容指纹。
 //
 // 用途：判断「按股票」派生缓存里那段**冻结历史**是否还等于源头。

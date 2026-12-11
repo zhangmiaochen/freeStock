@@ -601,12 +601,29 @@ func (p *lakeProvider) symbolCacheState() (cnlake.SymbolBarsManifest, bool, bool
 	// 代价实测：2614 个分区文件一次 (路径,大小,mtime) 哈希 —— 冷启动首次
 	// 约 238ms（文件系统元数据还没进缓存），之后约 20~45ms。
 	// 这是"缓存里永远是最新的"所付的钱：K 线首开因此从 25ms 变成 ~70ms。
-	signature, err := p.lake.SourceSignature(manifest.SourceThrough)
+	// 只校验**构建时那些文件**是否还在、大小/mtime 是否没变：
+	// LatestDate 之后新增的文件（新交易日）不算历史变化，新日子由 tail 现读；
+	// 已有文件被改写/删除才回退直读。
+	current, err := p.lake.FileFingerprints()
 	if err != nil {
-		slog.Warn("计算数据湖源分区指纹失败，本次不用缓存", "err", err)
+		slog.Warn("计算数据湖文件指纹失败，本次不用缓存", "err", err)
 		return manifest, false, covered
 	}
-	return manifest, signature == manifest.Signature, covered
+	trusted := len(manifest.HistoryFiles) > 0
+	for path, fingerprint := range manifest.HistoryFiles {
+		if current[path] != fingerprint {
+			trusted = false
+			break
+		}
+	}
+
+	// 完整指纹变了（新增文件）→ 后台重建；但历史没变时本次仍用缓存。
+	if trusted {
+		if full, fullErr := p.lake.SourceSignature(manifest.SourceThrough); fullErr == nil && full != manifest.Signature {
+			p.triggerSymbolBuild()
+		}
+	}
+	return manifest, trusted, covered
 }
 
 // SetSymbolBarsCache 挂上「按股票」派生缓存（nil = 禁用，退回直读）。
@@ -775,10 +792,11 @@ func (p *lakeProvider) symbolBarsFor(code string, end int) ([]cnlake.BarRow, boo
 	}
 	manifest, trusted, covered := p.symbolCacheState()
 	if !trusted || !covered {
-		// 源头变了 / 缓存没跟上：挂后台重建；这次不信任复制品
+		// 历史没变、只是多了新交易日：trusted 仍为 true，尾部由缓存读取现读。
+		// 历史被改写/删除：不信任复制品，本次回退直读并挂后台重建。
 		p.triggerSymbolBuild()
 	}
-	if !trusted {
+	if !trusted || manifest.LatestDate == 0 {
 		return nil, false, nil
 	}
 	return p.symbolBarsFromCache(manifest, code, end)
@@ -996,11 +1014,14 @@ func (p *lakeProvider) KlineHistory(ctx context.Context, code string, start, end
 	// 缓存过期/缺失时把重建挂到后台（非阻塞）。
 	// ⚠ 只做一次指纹校验：EnsureSymbolBars 与 symbolBarsFor 都会重算
 	// 6,000+ 个源文件的指纹，K 线每次请求做两遍会白花 ~60ms。
-	manifest, ready := p.symbolCacheReady()
+	manifest, trusted, covered := p.symbolCacheState()
+	if !trusted || !covered {
+		p.triggerSymbolBuild()
+	}
 	var bars []cnlake.BarRow
 	ok := false
 	var err error
-	if ready {
+	if trusted && manifest.LatestDate > 0 {
 		bars, ok, err = p.symbolBarsFromCache(manifest, code, end)
 		if err != nil {
 			slog.Warn("按股票日线缓存读取失败，退回直读", "code", code, "err", err)
