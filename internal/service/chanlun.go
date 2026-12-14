@@ -63,9 +63,9 @@ func (s *StockService) chanlunCachePut(key string, bundle *chanlun.Bundle) {
 	if s.chanCache == nil {
 		s.chanCache = make(map[string]*chanlunEntry, 16)
 	}
-	// 右栏一次只显示一只，128 个已经足够；超过就整体丢弃，避免无界增长。
-	if len(s.chanCache) >= 128 {
-		s.chanCache = make(map[string]*chanlunEntry, 16)
+	// 右栏一次只显示一只，32 个已经足够；超过就整体丢弃，避免大对象无界增长。
+	if len(s.chanCache) >= 32 {
+		s.chanCache = make(map[string]*chanlunEntry, 8)
 	}
 	s.chanCache[key] = &chanlunEntry{bundle: bundle, at: time.Now()}
 }
@@ -77,11 +77,12 @@ func (s *StockService) clearChanlunCache() {
 }
 
 // chanlunCacheKey 把影响分析结果的所有输入拼成键：
-// 代码、复权、级别、是否多级别、请求截止日、实际截止日、最后一根 K 线日期、配置。
-func chanlunCacheKey(req ChanlunRequest, cfg chanlun.Config, tradeDate, lastDate int) string {
-	return fmt.Sprintf("%s|%s|%s|%t|%d|%d|%d|%+v",
+// 代码、复权、级别、是否多级别、请求截止日、实际截止日、最后一根 K 线日期、
+// 名称 / 流通市值 / 成交额（影响适配度），以及配置。
+func chanlunCacheKey(req ChanlunRequest, cfg chanlun.Config, tradeDate, lastDate int, name string, floatMV, amount float64) string {
+	return fmt.Sprintf("%s|%s|%s|%t|%d|%d|%d|%s|%.4f|%.2f|%+v",
 		strings.ToUpper(strings.TrimSpace(req.Code)), req.Adjust, req.Level,
-		req.MultiLevel, req.TradeDate, tradeDate, lastDate, cfg)
+		req.MultiLevel, req.TradeDate, tradeDate, lastDate, name, floatMV, amount, cfg)
 }
 
 type ChanlunConfigInfo struct {
@@ -325,7 +326,7 @@ func (s *StockService) GetChanlunAnalysis(req ChanlunRequest) (*chanlun.Bundle, 
 	if len(daily) > 0 {
 		lastDate = daily[len(daily)-1].Date
 	}
-	cacheKey := chanlunCacheKey(req, cfg, tradeDate, lastDate)
+	cacheKey := chanlunCacheKey(req, cfg, tradeDate, lastDate, name, floatMV, amount)
 	if cached, ok := s.chanlunCacheGet(cacheKey); ok {
 		slog.Debug("缠论分析缓存命中", "code", req.Code, "level", level, "lastDate", lastDate)
 		return cached, nil

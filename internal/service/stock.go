@@ -279,6 +279,7 @@ func (s *StockService) switchProvider(provider Provider, source config.DataSourc
 
 // applySource 按类型装配行情来源。
 func (s *StockService) applySource(kind, raw string) {
+	s.clearChanlunCache()
 	if kind == config.KindCnLake {
 		lake := s.lakeHandle()
 		s.clientMu.Lock()
@@ -752,6 +753,8 @@ func (s *StockService) GetConfigPath() string {
 // 发现代次变了并清空缓存（见 `GetStockUniverse`）。
 func (s *StockService) ClearCache() {
 	s.universeGen.Add(1)
+	// 切数据源/清缓存后，缠论结果不能再复用（不同湖/不同数据源）。
+	s.clearChanlunCache()
 
 	if s.universeMu.TryLock() {
 		s.universe = nil

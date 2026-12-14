@@ -320,6 +320,12 @@ func (c *SymbolBarsCache) Build(l *Lake) (SymbolBarsManifest, error) {
 		return manifest, err
 	}
 	manifest.Signature = signature
+	// 构建开始时的源文件清单：之后任何已有文件被改写/删除，读取时都会发现并重建。
+	historyFiles, err := l.FileFingerprints()
+	if err != nil {
+		return manifest, err
+	}
+	manifest.HistoryFiles = historyFiles
 
 	if err := os.MkdirAll(filepath.Dir(c.root), 0o755); err != nil {
 		return manifest, err
@@ -356,14 +362,6 @@ func (c *SymbolBarsCache) Build(l *Lake) (SymbolBarsManifest, error) {
 	}
 	os.RemoveAll(bucketDir)
 	manifest.Symbols, manifest.Rows, manifest.LatestDate = symbols, rows, latest
-	// 记录构建时每个源文件的大小/mtime；读取时只比对这份清单，
-	// 新增文件视为"新交易日"，不让缓存整体失效。
-	if fingerprints, err := l.FileFingerprints(); err == nil {
-		manifest.HistoryFiles = fingerprints
-	} else {
-		os.RemoveAll(staging)
-		return manifest, err
-	}
 
 	// ③ 写水位 + 原子换名（换名成功后旧的才删）
 	manifest.BuiltAt = time.Now().Format(time.RFC3339)

@@ -583,28 +583,27 @@ func (p *lakeProvider) DisableSymbolBarsRebuild() {
 //     可以拿它当源头用；
 //   - covered：**完整性** —— 缓存已经见到数据湖当前全部分区。
 //     "缓存里没有某只股票的文件 = 它整段历史都没有 K 线"这个推断需要它。
-func (p *lakeProvider) symbolCacheState() (cnlake.SymbolBarsManifest, bool, bool) {
+func (p *lakeProvider) symbolCacheManifest() (cnlake.SymbolBarsManifest, bool) {
 	cache := p.symbolCache()
 	if cache == nil {
-		return cnlake.SymbolBarsManifest{}, false, false
+		return cnlake.SymbolBarsManifest{}, false
 	}
 	manifest, ok := cache.Manifest()
 	if !ok {
-		return manifest, false, false
+		return manifest, false
 	}
 	covered := manifest.LakeRoot == p.lake.Root() && manifest.SourceThrough >= p.lakeLatestDate()
+	return manifest, covered
+}
 
-	// ⚠ **每次读之前都重算指纹**：补跑历史、重算某一天、盘中追加、
-	// 甚至删了重写，都会让文件的 size/mtime 变化。指纹不一致就说明缓存里
-	// 那份复制品可能已经不是源头的样子 —— 这次直读，并挂后台重建。
-	//
-	// 代价实测：2614 个分区文件一次 (路径,大小,mtime) 哈希 —— 冷启动首次
-	// 约 238ms（文件系统元数据还没进缓存），之后约 20~45ms。
-	// 这是"缓存里永远是最新的"所付的钱：K 线首开因此从 25ms 变成 ~70ms。
-	// 只校验**构建时那些文件**是否还在、大小/mtime 是否没变：
-	// LatestDate 之后新增的文件（新交易日）不算历史变化，新日子由 tail 现读；
-	// 已有文件被改写/删除才回退直读。新增文件会让 covered=false 触发后台重建，
-	// 这里不再重复算一遍全量 SourceSignature，省 ~60ms。
+// symbolCacheState 按"构建时那些文件没被改写/删除"判断缓存可用：
+// 新增文件（新交易日）不算历史变化，新日子由 tail 现读。
+// 只给 K 线使用 —— 它只需要历史 + 尾部；批量/筛选用 symbolCacheStateExact。
+func (p *lakeProvider) symbolCacheState() (cnlake.SymbolBarsManifest, bool, bool) {
+	manifest, covered := p.symbolCacheManifest()
+	if manifest.LakeRoot == "" {
+		return manifest, false, covered
+	}
 	current, err := p.lake.FileFingerprints()
 	if err != nil {
 		slog.Warn("计算数据湖文件指纹失败，本次不用缓存", "err", err)
@@ -617,7 +616,44 @@ func (p *lakeProvider) symbolCacheState() (cnlake.SymbolBarsManifest, bool, bool
 			break
 		}
 	}
+	// 新增文件不一定都是"新交易日"：cne 回补历史时会新增旧日期的文件，
+	// 这种文件里的行不在缓存里，必须回退直读。读一下新文件的最小日期即可；
+	// 新文件很多（大回补）时直接判不可信，避免逐文件读 footer。
+	if trusted {
+		newFiles := 0
+		for path := range current {
+			if _, known := manifest.HistoryFiles[path]; known {
+				continue
+			}
+			newFiles++
+			if newFiles > 32 {
+				trusted = false
+				break
+			}
+			if date, ok := p.lake.FileMinDate(path); ok && date > 0 &&
+				manifest.LatestDate > 0 && date <= manifest.LatestDate {
+				trusted = false
+				break
+			}
+		}
+	}
 	return manifest, trusted, covered
+}
+
+// symbolCacheStateExact 是批量/筛选/单点行情用的严格版本：
+// 额外要求完整源指纹一致（新增文件、补历史、重写都算变化）。
+// 这些调用方没有"缓存 + 补尾"的语义，必须拿到与湖完全一致的快照。
+func (p *lakeProvider) symbolCacheStateExact() (cnlake.SymbolBarsManifest, bool, bool) {
+	manifest, covered := p.symbolCacheManifest()
+	if manifest.LakeRoot == "" {
+		return manifest, false, covered
+	}
+	full, err := p.lake.SourceSignature(manifest.SourceThrough)
+	if err != nil {
+		slog.Warn("计算数据湖源分区指纹失败，本次不用缓存", "err", err)
+		return manifest, false, covered
+	}
+	return manifest, full == manifest.Signature, covered
 }
 
 // SetSymbolBarsCache 挂上「按股票」派生缓存（nil = 禁用，退回直读）。
@@ -664,8 +700,9 @@ func (p *lakeProvider) EnsureSymbolBars() bool {
 }
 
 // symbolCacheReady 返回"可信且已覆盖到最新"的缓存清单；不满足时挂后台重建。
+// 批量/筛选必须用严格指纹，不能用 K 线那套"历史 + 补尾"。
 func (p *lakeProvider) symbolCacheReady() (cnlake.SymbolBarsManifest, bool) {
-	manifest, trusted, covered := p.symbolCacheState()
+	manifest, trusted, covered := p.symbolCacheStateExact()
 	if trusted && covered {
 		return manifest, true
 	}
@@ -784,10 +821,9 @@ func (p *lakeProvider) symbolBarsFor(code string, end int) ([]cnlake.BarRow, boo
 	if p.symbolCache() == nil {
 		return nil, false, nil
 	}
-	manifest, trusted, covered := p.symbolCacheState()
+	manifest, trusted, covered := p.symbolCacheStateExact()
 	if !trusted || !covered {
-		// 历史没变、只是多了新交易日：trusted 仍为 true，尾部由缓存读取现读。
-		// 历史被改写/删除：不信任复制品，本次回退直读并挂后台重建。
+		// 单点/筛选要的是与湖完全一致的快照：新增文件、补历史、重写都不信任。
 		p.triggerSymbolBuild()
 	}
 	if !trusted || manifest.LatestDate == 0 {

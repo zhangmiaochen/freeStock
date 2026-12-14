@@ -1030,6 +1030,12 @@ func (l *Lake) FileFingerprints() (map[string]string, error) {
 	return out, nil
 }
 
+// FileMinDate 返回一个 parquet 文件里 trade_date 的最小日期（YYYYMMDD）。
+// 用于判断"新增文件"装的是新交易日（可从尾部补读）还是旧日期（历史被补写）。
+func (l *Lake) FileMinDate(path string) (int64, bool) {
+	return parquetFileDate(path)
+}
+
 // HistorySignature 只指纹"能定位到具体交易日"的文件：
 //   - 日分区目录（2026-12-07）；`_mixed` 的文件按内部日期索引；
 //   - 月份/年份这种粗分区**不计入**——它们可能因为追加新一天而整文件重写，
