@@ -594,36 +594,29 @@ func probeLakeReadable(lake *cnlake.Lake) (string, bool) {
 		return "标的清单为空", false
 	}
 
-	// 抽样两三只，确认 daily_bars 真能解析出来（这一步才会暴露权限/半截文件）
+	// 确认 daily_bars 在最新交易日真能解析出数据（暴露权限/半截文件）。
 	//
-	// ⚠ 这里**直接读湖**，不要走 provider.LatestQuotes：
+	// ⚠ 不能只随机抽几只：instruments 里有大量当天没有行情的标的
+	// （停牌、退市、ETF 等；实测 8,145 只里约 2,571 只没有当日日线）。
+	// 从 map 里随便抽 3 只，经常三只全无行情，把可用的湖误判成"读取失败"。
+	// 直接读最新交易日的全市场日线（一天约 5,500 行）确认非空。
+	//
+	// 这里**直接读湖**，不要走 provider.LatestQuotes：
 	// 那条路径会触发「按股票日线缓存」的重建（几分钟的重活），
 	// 让"点一下测试连通性"变成"后台开始跑重活" —— 不是诊断该有的副作用。
-	sample := make([]string, 0, 3)
-	for _, list := range codes {
-		for _, code := range list {
-			if len(sample) >= 3 {
-				break
-			}
-			sample = append(sample, code)
-		}
-		if len(sample) >= 3 {
-			break
-		}
-	}
 	day := int64(tradeDate)
-	rows, err := lake.DailyBarsInRange(sample, day, day)
+	rows, err := lake.DailyBarsInRange(nil, day, day)
 	if err != nil {
-		return fmt.Sprintf("最新交易日 %d，标的 %d 只，但抽样读日线失败：%v",
+		return fmt.Sprintf("最新交易日 %d，标的 %d 只，但读取当日日线失败：%v",
 			tradeDate, total, err), false
 	}
 	if len(rows) == 0 {
-		return fmt.Sprintf("最新交易日 %d（%d 只标的），但抽样 %d 只都没读到行情 —— "+
+		return fmt.Sprintf("最新交易日 %d（%d 只标的），但当日日线一行都没读到 —— "+
 			"日线分区可能还没写到这一天，或文件正在被 cne 写入",
-			tradeDate, total, len(sample)), false
+			tradeDate, total), false
 	}
-	return fmt.Sprintf("最新交易日 %d，标的 %d 只，抽样 %d 只取到 %d 行日线",
-		tradeDate, total, len(sample), len(rows)), true
+	return fmt.Sprintf("最新交易日 %d，标的 %d 只，当日日线 %d 行",
+		tradeDate, total, len(rows)), true
 }
 
 // lakeCanServeQuotes 判断数据湖能不能当行情源用。
