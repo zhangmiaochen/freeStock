@@ -1655,9 +1655,6 @@ export class CatchUpInfo {
     }
 }
 
-/**
- * ChanlunConfigInfo 是缠论配置的读取结果。
- */
 export class ChanlunConfigInfo {
     "config": chanlun$0.Config;
     "saved": boolean;
